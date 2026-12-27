@@ -66,10 +66,11 @@ class FakeSemanticCache:
         self.cleared = False
 
     def set_ttl(self, seconds):
-        self.ttl = seconds
+        # redisvl resets an entry's expiry to this default on every hit
+        raise AssertionError("a default TTL would keep popular answers alive forever")
 
     def store(self, prompt, response, metadata=None, ttl=None):
-        self._entries.append({"prompt": prompt, "response": response, "metadata": metadata or {}})
+        self._entries.append({"prompt": prompt, "response": response, "metadata": metadata or {}, "ttl": ttl})
 
     def check(self, prompt, num_results=1):
         if not self._entries:
@@ -317,3 +318,14 @@ def test_web_answers_expire_sooner(memory_cache, monkeypatch):
 
     assert memory_cache.check("latest news") is None
     assert memory_cache.check("kb question")["answer"] == "kb"
+
+
+def test_every_redis_entry_gets_its_own_ttl(monkeypatch):
+    import semantic_cache
+
+    _install_fake_redis_stack(monkeypatch)
+    semantic_cache.store("kb question", "kb")
+    semantic_cache.store("latest news", "web", used_search=True)
+
+    assert [e["ttl"] for e in semantic_cache._cache._entries] == [
+        semantic_cache.TTL_SECONDS, semantic_cache.WEB_TTL_SECONDS]

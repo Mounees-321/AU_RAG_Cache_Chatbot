@@ -141,12 +141,8 @@ class MemoryCache:
     def __init__(self, embed, distance_threshold: float):
         self._embed = embed
         self._threshold = distance_threshold
-        self._ttl = None
         self._entries: dict[str, dict] = {}
         self._lock = threading.Lock()
-
-    def set_ttl(self, seconds: int) -> None:
-        self._ttl = seconds
 
     def _vector(self, text: str) -> list[float]:
         vector = self._embed(text)
@@ -159,7 +155,7 @@ class MemoryCache:
             "response": response,
             "metadata": metadata or {},
             "vector": self._vector(prompt),
-            "expires": time.time() + (ttl or self._ttl or float("inf")),
+            "expires": time.time() + (ttl or float("inf")),
         }
         with self._lock:
             self._entries.pop(prompt, None)
@@ -196,6 +192,8 @@ def _connect_redis():
 
     client = redis.Redis.from_url(REDIS_URL, socket_connect_timeout=2, socket_timeout=2)
     client.ping()  # fail fast here if Redis isn't reachable
+    # No default TTL here: redisvl would reset an entry's expiry to it on every
+    # hit, so popular answers would never go stale. store() sets each TTL.
     return SemanticCache(
         name=CACHE_NAME,
         vectorizer=CustomTextVectorizer(embed=embed_query),
@@ -227,7 +225,6 @@ def _try_init() -> None:
                     _cache = None
                     logger.warning(f"Semantic cache unavailable ({type(e).__name__}) — continuing without it")
             if _cache is not None:
-                _cache.set_ttl(TTL_SECONDS)
                 _available = True
                 logger.info(f"Semantic cache ready ({_backend}, threshold={DISTANCE_THRESHOLD}, ttl={TTL_SECONDS}s)")
 
