@@ -1,0 +1,87 @@
+"""
+knowledge.py — Builds the knowledge base and keeps it fresh.
+
+One refresh = scrape the department pages, add curated files from documents/,
+and sync the vector store. The API runs this in the background at startup and
+every KB_REFRESH_HOURS, so new announcements appear without a redeploy.
+
+Usage (manual build):
+    python knowledge.py
+"""
+
+import logging
+import os
+import threading
+import time
+
+from dotenv import load_dotenv
+
+import chunker
+import ingest
+import reranker
+import semantic_cache
+import vectorstore
+from logging_config import setup_logging
+
+load_dotenv()
+setup_logging()
+logger = logging.getLogger(__name__)
+
+REFRESH_HOURS = float(os.getenv("KB_REFRESH_HOURS", "12"))  # 0 disables scheduled refreshes
+RETRY_SECONDS = 15 * 60  # wait after a refresh where the site was unreachable
+
+_refresh_lock = threading.Lock()
+_status = {"refreshing": False, "last_refreshed": None, "pages_scraped": None}
+
+
+def status() -> dict:
+    return dict(_status)
+
+
+def refresh() -> dict | None:
+    """Rebuild the knowledge base. Returns None if a refresh is already running."""
+    if not _refresh_lock.acquire(blocking=False):
+        return None
+    _status["refreshing"] = True
+    try:
+        if vectorstore.count() == 0:
+            # Get whatever is on disk searchable before the slow scrape
+            vectorstore.sync_chunks(chunker.build_chunks())
+
+        pages = ingest.ingest_all()
+        result = vectorstore.sync_chunks(chunker.build_chunks())
+        if result["added"] or result["removed"]:
+            semantic_cache.clear()  # cached answers may now be out of date
+
+        _status["pages_scraped"] = len(pages)
+        if pages:
+            _status["last_refreshed"] = time.time()
+        return {**result, "pages_scraped": len(pages)}
+    finally:
+        _status["refreshing"] = False
+        _refresh_lock.release()
+
+
+def _refresh_loop() -> None:
+    try:
+        reranker.warm_up()
+    except Exception as e:
+        logger.warning(f"Could not warm up the re-ranker: {e!r}")
+    while True:
+        try:
+            result = refresh()
+        except Exception:
+            logger.exception("Knowledge base refresh failed — will retry")
+            result = None
+        if REFRESH_HOURS <= 0:
+            return
+        succeeded = bool(result and result["pages_scraped"])
+        time.sleep(REFRESH_HOURS * 3600 if succeeded else RETRY_SECONDS)
+
+
+def start_background_refresh() -> None:
+    threading.Thread(target=_refresh_loop, name="kb-refresh", daemon=True).start()
+
+
+if __name__ == "__main__":
+    print(refresh())

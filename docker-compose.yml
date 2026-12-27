@@ -1,0 +1,19 @@
+# Local or VPS deployment: `docker compose up --build`, then http://localhost:8000
+services:
+  app:
+    build: .
+    ports: ["8000:8000"]
+    env_file: .env
+    environment:
+      REDIS_URL: redis://redis:6379
+    depends_on: [redis]
+    restart: unless-stopped
+
+  redis:
+    # Redis Stack: the semantic cache needs its vector search module
+    image: redis/redis-stack-server:7.4.0-v3
+    volumes: ["redis-data:/data"]
+    restart: unless-stopped
+
+volumes:
+  redis-data:

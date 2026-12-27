@@ -172,3 +172,83 @@ def test_get_groq_client_raises_configuration_error_without_api_key(monkeypatch)
 
     with pytest.raises(ConfigurationError):
         g.get_groq_client()
+
+# ---- Streaming ---------------------------------------------------------------
+
+CHUNKS = [
+    {"text": "a", "source_url": "https://x/1"},
+    {"text": "b", "source_url": "https://x/2"},
+    {"text": "c", "source_url": "https://x/1"},
+]
+
+
+def _stream(monkeypatch, pieces):
+    """Run stream_answer against a fake Groq stream; returns (yielded text, result)."""
+    import types
+
+    import generator as g
+
+    def create(**kwargs):
+        def chunks():
+            for piece in pieces:
+                if isinstance(piece, Exception):
+                    raise piece
+                delta = types.SimpleNamespace(content=piece)
+                yield types.SimpleNamespace(choices=[types.SimpleNamespace(delta=delta)])
+        return chunks()
+
+    client = types.SimpleNamespace(chat=types.SimpleNamespace(completions=types.SimpleNamespace(create=create)))
+    monkeypatch.setattr(g, "get_groq_client", lambda: client)
+    monkeypatch.setattr(g, "RETRY_BACKOFF_SECONDS", 0)
+
+    out, run = [], g.stream_answer("q", CHUNKS)
+    while True:
+        try:
+            out.append(next(run))
+        except StopIteration as stop:
+            return out, stop.value
+
+
+def test_stream_yields_text_as_it_arrives(monkeypatch):
+    out, result = _stream(monkeypatch, ["The ", None, "answer ", "[1]"])
+    assert out == ["The ", "answer ", "[1]"]
+    assert result["answer"] == "The answer [1]"
+    assert result["sources"] == ["https://x/1", "https://x/2"]
+
+
+def test_stream_never_leaks_the_insufficient_marker(monkeypatch):
+    out, result = _stream(monkeypatch, ["INSUFF", "ICIENT", "_CONTEXT"])
+    assert out == []
+    assert result["insufficient"] is True
+
+
+def test_stream_releases_text_that_only_looked_like_the_marker(monkeypatch):
+    out, result = _stream(monkeypatch, ["Room I", "N 204"])
+    assert "".join(out) == result["answer"] == "Room IN 204"
+
+
+def test_stream_dropping_midway_is_an_error_not_an_answer(monkeypatch):
+    out, result = _stream(monkeypatch, ["Partial", ConnectionError("dropped")])
+    assert out == ["Partial"]
+    assert result["error"] == "dropped"
+
+
+def test_stream_retries_when_the_model_returns_nothing(monkeypatch):
+    out, result = _stream(monkeypatch, [])
+    assert out == []
+    assert "empty response" in result["error"]
+
+
+def test_chunks_of_one_page_share_a_citation_number():
+    from generator import build_context_block
+
+    block = build_context_block(CHUNKS)
+    assert block.count("[Source 1: https://x/1]") == 2
+    assert "[Source 2: https://x/2]" in block
+
+
+def test_no_chunks_means_no_llm_call(monkeypatch):
+    import generator as g
+
+    monkeypatch.setattr(g, "get_groq_client", lambda: None)
+    assert g.generate_answer("q", [])["insufficient"] is True

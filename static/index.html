@@ -1,0 +1,76 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, interactive-widget=resizes-content">
+  <title>Ask AU IT</title>
+  <meta name="description" content="Answers about the Anna University IT department, with sources.">
+  <link rel="icon" href="/static/icon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="/static/style.css">
+</head>
+<body>
+  <header>
+    <div class="brand"><strong>Ask AU IT</strong><span id="status" role="status"></span></div>
+    <button type="button" id="open-tools">Calculators</button>
+    <button type="button" id="new-chat">New chat</button>
+  </header>
+
+  <main id="scroller">
+    <section id="welcome">
+      <h1>What do you need to know about the IT department?</h1>
+      <p>Answers come from the department's own pages, with links so you can check them.</p>
+      <ul id="suggestions"></ul>
+    </section>
+    <div id="messages" aria-live="polite" aria-busy="false"></div>
+  </main>
+
+  <footer>
+    <form id="composer">
+      <label for="question" class="sr-only">Your question</label>
+      <textarea id="question" rows="1" maxlength="500" placeholder="Ask a question" enterkeyhint="send"></textarea>
+      <button type="button" id="voice" aria-label="Speak your question" hidden>
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 15a3 3 0 0 0 3-3V6a3 3 0 1 0-6 0v6a3 3 0 0 0 3 3ZM6 12a6 6 0 0 0 12 0M12 18v3"/></svg>
+      </button>
+      <button type="submit" id="send">Ask</button>
+    </form>
+    <p class="note">Unofficial student tool. Confirm dates, fees and rules with the department.</p>
+  </footer>
+
+  <dialog id="tools" aria-labelledby="tools-title">
+    <div class="dialog-head">
+      <h2 id="tools-title">Calculators</h2>
+      <button type="button" id="close-tools">Close</button>
+    </div>
+
+    <section>
+      <h3>Attendance</h3>
+      <div class="fields">
+        <label>Attended <input type="number" id="attended" min="0" step="1" inputmode="numeric"></label>
+        <label>Held so far <input type="number" id="held" min="1" step="1" inputmode="numeric"></label>
+        <label>Required % <input type="number" id="required" min="1" max="100" step="1" value="75" inputmode="numeric"></label>
+      </div>
+      <output id="attendance-result">Enter the classes you attended and the classes held.</output>
+    </section>
+
+    <section>
+      <h3>GPA</h3>
+      <div id="courses"></div>
+      <button type="button" id="add-course">Add course</button>
+      <output id="gpa-result">Enter each course's credits and grade.</output>
+      <p class="note">Uses O 10, A+ 9, A 8, B+ 7, B 6, C 5. RA, SA and W courses are left out. Check that your regulation uses the same points.</p>
+    </section>
+
+    <section>
+      <h3>CGPA</h3>
+      <div id="semesters"></div>
+      <button type="button" id="add-semester">Add semester</button>
+      <output id="cgpa-result">Enter each semester's GPA and credits earned.</output>
+    </section>
+  </dialog>
+
+  <script src="/static/vendor/marked.umd.js"></script>
+  <script src="/static/vendor/purify.min.js"></script>
+  <script src="/static/tools.js"></script>
+  <script src="/static/app.js"></script>
+</body>
+</html>

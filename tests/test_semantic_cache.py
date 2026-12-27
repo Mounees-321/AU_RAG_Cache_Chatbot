@@ -68,10 +68,10 @@ class FakeSemanticCache:
     def set_ttl(self, seconds):
         self.ttl = seconds
 
-    def store(self, prompt, response, metadata=None):
+    def store(self, prompt, response, metadata=None, ttl=None):
         self._entries.append({"prompt": prompt, "response": response, "metadata": metadata or {}})
 
-    def check(self, prompt):
+    def check(self, prompt, num_results=1):
         if not self._entries:
             return []
         best_entry, best_distance = None, 1.0
@@ -94,8 +94,8 @@ class FakeSemanticCache:
 
 
 class FakeVectorizer:
-    def __init__(self, model=None, **kwargs):
-        self.model = model
+    def __init__(self, embed=None):
+        self.embed = embed
 
 
 def _install_fake_redis_stack(monkeypatch, ping_error: Exception | None = None):
@@ -119,7 +119,7 @@ def _install_fake_redis_stack(monkeypatch, ping_error: Exception | None = None):
     fake_redisvl_extensions_cache_llm.SemanticCache = FakeSemanticCache
     fake_redisvl_utils = types.ModuleType("redisvl.utils")
     fake_redisvl_utils_vectorize = types.ModuleType("redisvl.utils.vectorize")
-    fake_redisvl_utils_vectorize.HFTextVectorizer = FakeVectorizer
+    fake_redisvl_utils_vectorize.CustomTextVectorizer = FakeVectorizer
 
     modules = {
         "redis": fake_redis,
@@ -148,6 +148,7 @@ def reset_cache_module_state(monkeypatch):
     monkeypatch.setattr(semantic_cache, "_available", False)
     monkeypatch.setattr(semantic_cache, "CACHE_ENABLED", True)
     monkeypatch.setattr(semantic_cache, "DISTANCE_THRESHOLD", 0.5)
+    monkeypatch.setattr(semantic_cache, "MEMORY_FALLBACK", False)
     yield
 
 
@@ -218,7 +219,7 @@ def test_semantically_similar_question_is_a_cache_hit(monkeypatch):
 
     hit = semantic_cache.check(paraphrase)
     assert hit is not None
-    assert hit["matched_question"] == original
+    assert hit["matched_question"] == semantic_cache._normalize(original)
     assert hit["answer"] == "AI, ML, and Cybersecurity courses."
 
 
@@ -253,3 +254,66 @@ def test_clear_empties_the_cache(monkeypatch):
     semantic_cache.clear()
 
     assert semantic_cache.check("q1") is None
+
+
+# ---- Memory fallback, key-detail guard, expiry -------------------------------
+
+@pytest.fixture
+def memory_cache(monkeypatch):
+    import semantic_cache
+
+    _install_fake_redis_stack(monkeypatch, ping_error=ConnectionError("down"))
+    monkeypatch.setattr(semantic_cache, "MEMORY_FALLBACK", True)
+    # Everything is "similar", so only the key-detail guard can reject a match
+    monkeypatch.setattr(semantic_cache, "DISTANCE_THRESHOLD", 2.0)
+    return semantic_cache
+
+
+def test_memory_cache_takes_over_when_redis_is_down(memory_cache):
+    assert memory_cache.backend() == "memory"
+    memory_cache.store("Who is the HOD?", "Dr. X", ["https://au.edu/it"], used_search=True)
+
+    hit = memory_cache.check("who is the head of the dept")
+    assert hit["answer"] == "Dr. X"
+    assert hit["sources"] == ["https://au.edu/it"]
+    assert hit["used_search"] is True
+
+
+@pytest.mark.parametrize("cached, asked", [
+    ("syllabus for semester 3", "syllabus for semester 4"),
+    ("syllabus for third semester", "syllabus for 4th semester"),
+    ("How many UG students are there?", "How many PG students are there?"),
+    ("B.Tech eligibility", "M.Tech eligibility"),
+    ("What is IT5401?", "What is IT5402?"),
+    ("maximum marks", "minimum marks"),
+    ("list the professors", "list the assistant professors"),
+])
+def test_questions_with_different_key_details_never_share_an_answer(memory_cache, cached, asked):
+    memory_cache.store(cached, "answer to the cached question")
+    assert memory_cache.check(asked) is None
+
+
+@pytest.mark.parametrize("cached, asked", [
+    ("syllabus for semester 3", "syllabus for the 3rd sem"),
+    ("syllabus for semester III", "third semester syllabus"),
+    ("B.Tech eligibility", "eligibility for btech"),
+])
+def test_same_details_written_differently_still_hit(memory_cache, cached, asked):
+    memory_cache.store(cached, "answer")
+    assert memory_cache.check(asked)["answer"] == "answer"
+
+
+def test_guard_looks_past_the_closest_match(memory_cache):
+    memory_cache.store("timetable for semester 4 students", "four")
+    memory_cache.store("semester 3 timetable", "three")
+    assert memory_cache.check("timetable for semester 3 students")["answer"] == "three"
+
+
+def test_web_answers_expire_sooner(memory_cache, monkeypatch):
+    memory_cache.store("kb question", "kb")
+    memory_cache.store("latest news", "web", used_search=True)
+    now = memory_cache.time.time()
+    monkeypatch.setattr(memory_cache.time, "time", lambda: now + memory_cache.WEB_TTL_SECONDS + 1)
+
+    assert memory_cache.check("latest news") is None
+    assert memory_cache.check("kb question")["answer"] == "kb"

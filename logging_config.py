@@ -46,15 +46,15 @@ def setup_logging(level: int = logging.INFO) -> None:
         LOG_FILE, maxBytes=MAX_LOG_BYTES, backupCount=BACKUP_COUNT, encoding="utf-8"
     )
     file_handler.setFormatter(formatter)
-    file_handler.setLevel(logging.DEBUG)  # keep more detail in the file than console
+    file_handler.setLevel(level)
 
     root_logger = logging.getLogger()
-    root_logger.setLevel(logging.DEBUG)
+    root_logger.setLevel(level)
     root_logger.addHandler(console_handler)
     root_logger.addHandler(file_handler)
 
     # Quiet down noisy third-party libraries so your own logs aren't buried
-    for noisy_logger in ["httpx", "urllib3", "chromadb", "sentence_transformers"]:
+    for noisy_logger in ["httpx", "urllib3", "httpcore", "chromadb", "groq", "ddgs", "primp"]:
         logging.getLogger(noisy_logger).setLevel(logging.WARNING)
 
     _configured = True

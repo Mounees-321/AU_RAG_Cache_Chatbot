@@ -1,5 +1,5 @@
 """
-app.py — Streamlit Frontend
+app.py — Streamlit Frontend (optional; students use the page main.py serves at /)
 
 A simple chat interface for the Anna University IT Department RAG chatbot.
 This is a pure client: it calls the FastAPI backend (main.py) over HTTP —
@@ -13,11 +13,13 @@ Usage:
     streamlit run app.py
 """
 
+import os
+
 import requests
 import streamlit as st
 
-API_BASE = "http://127.0.0.1:8000"
-REQUEST_TIMEOUT = 30  # seconds — generation can take a few seconds
+API_BASE = os.getenv("API_BASE", "http://127.0.0.1:8000")
+REQUEST_TIMEOUT = 90  # seconds — generation can take a few seconds
 
 st.set_page_config(
     page_title="Ask the IT Department",
@@ -106,7 +108,7 @@ for msg in st.session_state.messages:
         if msg.get("sources"):
             with st.expander(f"Sources ({len(msg['sources'])})"):
                 for i, src in enumerate(msg["sources"], 1):
-                    st.markdown(f"{i}. [{src}]({src})")
+                    st.markdown(f"{i}. [{src}]({API_BASE + src if src.startswith('/') else src})")
 
         if msg.get("response_time_seconds") is not None:
             st.caption(f"⏱ {msg['response_time_seconds']}s")
@@ -140,7 +142,7 @@ def ask_question(question: str):
                 if data.get("sources"):
                     with st.expander(f"Sources ({len(data['sources'])})"):
                         for i, src in enumerate(data["sources"], 1):
-                            st.markdown(f"{i}. [{src}]({src})")
+                            st.markdown(f"{i}. [{src}]({API_BASE + src if src.startswith('/') else src})")
 
                 st.caption(f"⏱ {data.get('response_time_seconds', '?')}s")
 

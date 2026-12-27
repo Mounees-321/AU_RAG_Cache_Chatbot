@@ -14,9 +14,11 @@ Output:
 """
 
 import glob
+import hashlib
 import json
 import logging
 import os
+from urllib.parse import quote
 
 try:
     # Newer LangChain versions (>=0.2) split this into its own package
@@ -25,15 +27,15 @@ except ImportError:
     # Older LangChain versions
     from langchain.text_splitter import RecursiveCharacterTextSplitter
 
-logging.basicConfig(
-    level=logging.INFO,
-    format="%(asctime)s [%(levelname)s] %(message)s",
-)
+from logging_config import setup_logging
+
+setup_logging()
 logger = logging.getLogger(__name__)
 
 # ---- Config -------------------------------------------------------------
 
 RAW_DIR = os.path.join("data", "raw")
+DOCUMENTS_DIR = "documents"  # curated PDFs / notes, served at /documents
 OUTPUT_DIR = os.path.join("data", "chunks")
 OUTPUT_FILE = os.path.join(OUTPUT_DIR, "chunks.json")
 
@@ -86,7 +88,10 @@ def chunk_page(page: dict, splitter: RecursiveCharacterTextSplitter) -> list[dic
         if len(chunk_text) < MIN_CHUNK_CHARS:
             continue  # skip fragments too small to be useful
 
-        chunk_id = f"{page.get('url')}::chunk{i}"
+        # The content hash makes an edited chunk a *new* id, which is how
+        # vectorstore.sync_chunks() knows what to re-embed and what to delete.
+        digest = hashlib.sha256(f"{page.get('title')}\n{chunk_text}".encode("utf-8")).hexdigest()[:12]
+        chunk_id = f"{page.get('url')}::chunk{i}::{digest}"
         chunk_records.append({
             "chunk_id": chunk_id,
             "text": chunk_text,
@@ -98,32 +103,55 @@ def chunk_page(page: dict, splitter: RecursiveCharacterTextSplitter) -> list[dic
     return chunk_records
 
 
-def main():
-    logger.info(f"Loading raw pages from {RAW_DIR}")
-    pages = load_raw_pages(RAW_DIR)
+def load_documents(documents_dir: str = DOCUMENTS_DIR) -> list[dict]:
+    """
+    Load curated files (PDF / Markdown / text) as page records. PDFs become one
+    record per page so an answer can cite the exact page. The API serves this
+    folder at /documents, which is what the citation links point to.
+    """
+    pages = []
+    for filepath in sorted(glob.glob(os.path.join(documents_dir, "*"))):
+        name = os.path.basename(filepath)
+        stem, ext = os.path.splitext(name)
+        if name.lower() == "readme.md":
+            continue
+        url = f"/documents/{quote(name)}"
+        try:
+            if ext.lower() == ".pdf":
+                from pypdf import PdfReader
 
-    if not pages:
-        logger.error(f"No pages found in {RAW_DIR} — did you run ingest.py first?")
-        return
+                for number, page in enumerate(PdfReader(filepath).pages, 1):
+                    text = (page.extract_text() or "").strip()
+                    if text:
+                        pages.append({"url": f"{url}#page={number}", "title": f"{stem} (page {number})", "text": text})
+            elif ext.lower() in (".md", ".txt"):
+                with open(filepath, encoding="utf-8") as f:
+                    pages.append({"url": url, "title": stem, "text": f.read()})
+        except Exception as e:
+            logger.error(f"Could not read document {name}: {e}")
+    return pages
 
-    logger.info(f"Loaded {len(pages)} pages")
 
+def build_chunks() -> list[dict]:
+    """Chunk every scraped page and curated document."""
     splitter = make_splitter()
     all_chunks = []
-
-    for page in pages:
+    for page in load_raw_pages(RAW_DIR) + load_documents():
         chunks = chunk_page(page, splitter)
         logger.info(f"{page.get('url')} -> {len(chunks)} chunks")
         all_chunks.extend(chunks)
+    return all_chunks
 
+
+def main():
+    all_chunks = build_chunks()
     if not all_chunks:
-        logger.error("No chunks were produced — check your raw data and MIN_CHUNK_CHARS setting")
+        logger.error(f"No chunks were produced — run ingest.py or add files to {DOCUMENTS_DIR}/")
         return
 
     os.makedirs(OUTPUT_DIR, exist_ok=True)
     with open(OUTPUT_FILE, "w", encoding="utf-8") as f:
         json.dump(all_chunks, f, ensure_ascii=False, indent=2)
-
     logger.info(f"Saved {len(all_chunks)} total chunks -> {OUTPUT_FILE}")
 
 
