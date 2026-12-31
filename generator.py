@@ -408,7 +408,7 @@ def stream_answer(question: str, chunks: list[dict]):
         return first, pieces
 
     cleaner = _Cleaner(chunks)
-    text, sent, answer, last_sent = "", 0, "", 0.0  # text[:sent] has been sent, as answer
+    text, sent, answer, last_sent = "", 0, "", float("-inf")  # text[:sent] has been sent, as answer
     try:
         first, rest = _with_retry(client, _build_messages(question, chunks), first_text, stream=True)
         with contextlib.closing(rest):

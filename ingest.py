@@ -142,6 +142,11 @@ def clean_html_to_text(html: str, base_url: str = "") -> tuple[str, str]:
         cells = [" ".join(c.get_text(" ", strip=True).split()) for c in row.find_all(["td", "th"])]
         row.replace_with("\n" + " | ".join(c for c in cells if c) + "\n")
 
+    # The home page has each number above its label. In a row of those, the LLM
+    # took the 39 of "19, PG Students, 39, Scholars" for the PG students
+    for card in soup.select(".card_userdetails"):
+        card.replace_with("\n" + " ".join(card.stripped_strings) + "\n")
+
     # One line per block of text, so boilerplate can be dropped line by line
     lines = [drop_repeated_title(" ".join(line.split())) for line in soup.get_text(separator="\n").splitlines()]
     cleaned_text = "\n".join(
@@ -170,7 +175,10 @@ def summarize_roster(text: str) -> str:
     dropped = {j for i in numbers for j in (i - 1, i, i + 1)}
     kept = [line for j, line in enumerate(lines) if j not in dropped]
     counts = ", ".join(f"{count} in {programme}" for programme, count in programmes.items())
-    kept.append(f"This page lists {len(numbers)} students: {counts}. Individual names are not included here.")
+    # The list and the home page don't agree (673 names, 887 students), so say which number is official
+    kept.append(
+        f"The list on this page has {len(numbers)} names: {counts}. They are not included here. "
+        "The official number of students is the one on the department's home page.")
     return "\n".join(kept)
 
 

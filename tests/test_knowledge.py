@@ -151,6 +151,12 @@ def test_html_cleaning_keeps_rows_and_documents_and_drops_boilerplate():
     assert "Visit Count" not in text and "Menu" not in text
 
 
+def test_a_number_stays_with_its_label():
+    card = '<div class="card_userdetails"><h2>{}</h2> <p>{}</p></div>'
+    html = card.format(19, "PG Students") + card.format(39, "Scholars")
+    assert ingest.clean_html_to_text(html)[1] == "19 PG Students\n39 Scholars"
+
+
 def test_error_page_does_not_overwrite_a_good_copy(monkeypatch):
     monkeypatch.setattr(ingest, "fetch_page", lambda url: "<p>Down</p>")
     monkeypatch.setattr(ingest, "save_page", lambda *a: pytest.fail("must not save"))
@@ -170,7 +176,7 @@ def test_student_lists_become_counts():
     text = "PG Students\nAll Year\nStudent One\n9000000001\nI.T (F)\nStudent Two\n9000000002\nI.T (F)\nStudent Three\n9000000003\nA.I (F)"
     summary = ingest.summarize_roster(text)
 
-    assert "lists 3 students: 2 in I.T (F), 1 in A.I (F)" in summary
+    assert "has 3 names: 2 in I.T (F), 1 in A.I (F)" in summary
     assert "PG Students" in summary
     assert "Student One" not in summary and "9000000001" not in summary
 
