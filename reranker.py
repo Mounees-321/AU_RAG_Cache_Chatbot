@@ -41,9 +41,10 @@ logger = logging.getLogger(__name__)
 # Small, fast, well-regarded cross-encoder for re-ranking. Runs on CPU fine.
 CROSS_ENCODER_MODEL = "Xenova/ms-marco-MiniLM-L-6-v2"  # ONNX export, no PyTorch
 
-# Turn off on very small instances (e.g. 512 MB / 0.1 CPU): hybrid search
-# order is then used as-is, trading some precision for speed and memory.
-RERANK_ENABLED = os.getenv("RERANK_ENABLED", "true").strip().lower() not in ("false", "0", "no", "off")
+# Off by default: the order of the hybrid search is used as it is. The LLM reads more than
+# the chunks that were found, and in tests it got the facts it needed for fewer questions
+# with re-ranking (336 of 363) than without (350). It is also too slow for 0.1 CPU.
+RERANK_ENABLED = os.getenv("RERANK_ENABLED", "false").strip().lower() in ("true", "1", "yes", "on")
 
 RETRIEVE_TOP_K = 20   # candidates pulled from vector search before re-ranking
 RERANK_TOP_N = 8      # final number of chunks kept after re-ranking
@@ -74,8 +75,7 @@ class OnnxCrossEncoder:
 def get_cross_encoder():
     """
     Load the cross-encoder once and reuse it (loading is the slow part).
-    Returns None if disabled or unavailable — answers get slightly less
-    precise context instead of the whole chatbot failing.
+    Returns None if disabled or unavailable: the search order is used then.
     """
     global _model_cache, _load_failed
     with _lock:

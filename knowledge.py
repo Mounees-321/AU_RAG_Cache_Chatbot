@@ -29,7 +29,8 @@ setup_logging()
 logger = logging.getLogger(__name__)
 
 REFRESH_HOURS = float(os.getenv("KB_REFRESH_HOURS", "12"))  # 0 disables scheduled refreshes
-RETRY_SECONDS = 15 * 60  # wait after a refresh where the site was unreachable
+RETRY_SECONDS = 15 * 60  # wait after a refresh where a page could not be read
+MAX_RETRIES = 4  # then a page is probably gone for good: don't read all the others so often
 STARTUP_DELAY = 30  # seconds; leaves a slow instance's CPU to the visitor who woke it up
 
 _refresh_lock = threading.Lock()
@@ -72,6 +73,7 @@ def _refresh_loop() -> None:
             time.sleep(STARTUP_DELAY)
     except Exception as e:
         logger.warning(f"Could not warm up the models: {e!r}")
+    incomplete = 0  # refreshes in a row
     while True:
         try:
             result = refresh()
@@ -80,8 +82,10 @@ def _refresh_loop() -> None:
             result = None
         if REFRESH_HOURS <= 0:
             return
-        succeeded = bool(result and result["pages_scraped"])
-        time.sleep(REFRESH_HOURS * 3600 if succeeded else RETRY_SECONDS)
+        pages = result["pages_scraped"] if result else 0
+        incomplete = incomplete + 1 if pages < len(ingest.URLS) else 0
+        retry = incomplete and (not pages or incomplete <= MAX_RETRIES)
+        time.sleep(RETRY_SECONDS if retry else REFRESH_HOURS * 3600)
 
 
 def start_background_refresh() -> None:

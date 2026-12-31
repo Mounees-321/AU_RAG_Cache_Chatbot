@@ -271,13 +271,12 @@ def read_pages(hits: list[dict]) -> list[dict]:
     """
     Small chunks are good for finding the right page, but not for answering from it:
     "It also includes a Cisco switch" doesn't say which lab that is, and the labs are
-    spread over many chunks. So the model reads more of the pages than the hits, as long
-    as there is room, in this order:
+    spread over many chunks. So after the hits, the model reads more of the pages they are
+    on, as long as there is room, in this order:
 
     1. The page with half of the hits or more: a list of labs, projects or research areas
     2. The other pages: all of small ones, else the top, with the heading and the newest papers
-    3. The hits on them
-    4. The rest of the first page, or of the best hit's page if no page has half of the hits
+    3. The rest of the first page, or of the best hit's page if no page has half of the hits
 
     Returns one entry per page.
     """
@@ -304,9 +303,9 @@ def read_pages(hits: list[dict]) -> list[dict]:
                 chosen.add(chunk_id)
                 room -= len(text)
 
+    read([(hit["chunk_id"], hit["text"]) for hit in hits])
     main, count = Counter(hit["source_url"] for hit in hits).most_common(1)[0]
     if count * 2 >= len(hits):
-        read([(hit["chunk_id"], hit["text"]) for hit in hits if hit["source_url"] == main])
         read(pages[main], keep=ROOM_FOR_OTHERS if count < len(hits) else 0)
     else:
         main = hits[0]["source_url"]
@@ -314,8 +313,6 @@ def read_pages(hits: list[dict]) -> list[dict]:
         if url != main:
             small = sum(len(text) for _, text in parts) <= SMALL_PAGE_CHARS
             read(parts if small else parts[:2])
-    for hit in hits:
-        read([(hit["chunk_id"], hit["text"])])
     read(pages[main])
 
     return [

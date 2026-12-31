@@ -249,18 +249,16 @@ def ingest_url(url: str) -> dict | None:
 
 
 def ingest_all() -> list[dict]:
-    """Scrape every URL. Pages that fail keep their previous saved copy."""
+    """Scrape every URL. Pages that fail twice keep their previous saved copy."""
     logger.info(f"Starting ingestion of {len(URLS)} URLs")
-    results = []
-
-    for i, url in enumerate(URLS):
-        result = ingest_url(url)
-        if result:
-            results.append(result)
-
-        # Be polite — don't hammer the server. Skip delay after the last request.
-        if i < len(URLS) - 1:
-            time.sleep(DELAY_BETWEEN_REQUESTS)
+    pages = {}
+    for attempt in range(2):  # the site is slow at times
+        for url in URLS:
+            if url not in pages and (pages or attempt == 0):  # no second try if the whole site is down
+                if page := ingest_url(url):
+                    pages[url] = page
+                time.sleep(DELAY_BETWEEN_REQUESTS)  # be polite: don't hammer the server
+    results = list(pages.values())
 
     os.makedirs(OUTPUT_DIR, exist_ok=True)
     logger.info(f"Ingestion complete: {len(results)}/{len(URLS)} pages succeeded")

@@ -6,7 +6,7 @@ web search when the pages don't have the answer, and reuses earlier answers
 through a semantic cache to stay within a free LLM quota.
 
 **Stack:** FastAPI, ChromaDB, Groq, ONNX Runtime, Redis (optional). One
-container, one port, about 300 MB of RAM with re-ranking off.
+container, one port, about 300 MB of RAM.
 
 ## Features
 
@@ -32,15 +32,15 @@ question ─► follow-up or not in English? rewrite as a standalone English que
          ─► semantic cache ── hit ──────────────────────────► answer
                  │ miss
                  ▼
-         hybrid search (vector + keyword) ─► re-rank ─► Groq ─► answer + cache
-                                                         │ not in the pages
-                                                         ▼
-                                             web search ─► Groq ─► answer + cache (1 h)
+         hybrid search (vector + keyword) ─► Groq ─► answer + cache
+                                               │ not in the pages
+                                               ▼
+                                   web search ─► Groq ─► answer + cache (1 h)
 ```
 
-The search looks through small pieces of text and takes the best eight. Groq then gets
-more of the pages they are on: all of the page that matches most, all of short pages, and
-the top of the others, up to 8,000 characters.
+The search looks through small pieces of text and takes the best eight. Groq gets these
+and more of the pages they are on: all of the page that matches most, all of short pages,
+and the top of the others, up to 8,000 characters.
 Saved answers last a day at most and are dropped at midnight, or as soon as the pages change.
 
 ## Run locally
@@ -101,7 +101,7 @@ schedule live in that process.
   2026). A question uses about 2,500 and the app has two models, so about 160 *new*
   questions a day get an answer.
   Repeated questions come from the cache and cost nothing. There is a limit per minute
-  too: when 40 students ask 40 different new questions at once, about seven get an answer
+  too: when 40 students ask 40 different new questions at once, six or seven get an answer
   and the others are told how long to wait. For a whole department, add billing at Groq.
 - **Web search** uses public search engines without a key, and they often refuse cloud
   servers. The chatbot then says that a web search didn't help. The reliable fix is to
@@ -161,7 +161,7 @@ questions before quoting any accuracy figure.
 | `generator.py` | Prompts and Groq calls |
 | `semantic_cache.py` | Redis or in-memory semantic cache |
 | `knowledge.py` | Scheduled knowledge-base refresh |
-| `ingest.py`, `chunker.py`, `vectorstore.py`, `reranker.py` | Scrape, split, index and search, re-rank |
+| `ingest.py`, `chunker.py`, `vectorstore.py`, `reranker.py` | Scrape, split, index and search, re-rank (off by default) |
 | `embeddings.py` | Shared embedding model |
 | `feedback.py`, `rate_limit.py` | Ratings and gaps, quota protection |
 | `static/`, `app.py` | Student page, optional Streamlit frontend |
@@ -173,6 +173,5 @@ questions before quoting any accuracy figure.
 | Header says the server has no LLM key | Set `GROQ_API_KEY` and restart |
 | "Department pages unavailable" | See [the snapshot steps](#if-the-host-cant-reach-the-department-site) |
 | Logs say "using the in-memory semantic cache" | Expected without Redis, or if your Redis has no search module |
-| Out-of-memory restarts | Set `RERANK_ENABLED=false` |
 | "Reached its limit for new questions" | Groq's daily quota is used up: see [above](#before-you-share-it-with-students) |
 | "The answer service isn't responding" | Groq is down or `GROQ_MODEL` was retired: the log says which |

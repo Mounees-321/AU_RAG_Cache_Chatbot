@@ -11,5 +11,3 @@ services:
         sync: false # Render asks for the value; never commit it
       - key: ADMIN_TOKEN
         generateValue: true
-      - key: RERANK_ENABLED
-        value: "false" # too slow and too large for 0.1 CPU / 512 MB

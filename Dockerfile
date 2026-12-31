@@ -11,10 +11,9 @@ ENV PATH=/home/app/.local/bin:$PATH \
 COPY requirements.txt constraints.txt ./
 RUN pip install --user --no-cache-dir -r requirements.txt -c constraints.txt
 
-# Bake the models into the image so a cold start downloads nothing
+# Bake the embedding model into the image so a cold start downloads nothing
 COPY embeddings.py .
-RUN python -c "import embeddings; embeddings.embed(['warm up'])" \
- && python -c "from fastembed.rerank.cross_encoder import TextCrossEncoder; TextCrossEncoder('Xenova/ms-marco-MiniLM-L-6-v2')"
+RUN python -c "import embeddings; embeddings.embed(['warm up'])"
 
 COPY --chown=app . .
 

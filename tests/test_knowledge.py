@@ -147,6 +147,16 @@ def test_a_page_with_half_of_the_hits_is_read_whole(collection):
     assert few.startswith("Alpha\n") and "\n…\n" in few and areas_chunks[6]["text"] in few  # its top and best hit
 
 
+def test_every_chunk_that_was_found_is_read(collection):
+    """"What is there on the third floor?" found the right chunk, but the top of other pages took its place."""
+    pages = [_chunks(f"https://x/{name}", "\n".join(f"{name}: {line}" for line in PAPERS)) for name in LETTERS[:4]]
+    vectorstore.sync_chunks([chunk for page in pages for chunk in page])
+    hits = pages[0][10:14] + pages[1][20:22] + pages[2][30:31] + pages[3][40:41]
+    context = "\n".join(c["text"] for c in vectorstore.read_pages(hits))
+    assert [hit["text"] in context for hit in hits] == [True] * 8
+    assert len(context) > vectorstore.CONTEXT_CHARS - 600  # and as much else as fits
+
+
 def test_there_is_room_for_the_second_list_of_papers(collection):
     """"What did the department publish this year?" gave the new journal papers, but not the conference papers."""
     journals, conferences = "\n".join(PAPERS[:80]), "\n".join(line.replace("Journal", "Conference") for line in PAPERS[:80])
@@ -257,6 +267,49 @@ def test_a_number_stays_with_its_label():
     card = '<div class="card_userdetails"><h2>{}</h2> <p>{}</p></div>'
     html = card.format(19, "PG Students") + card.format(39, "Scholars")
     assert ingest.clean_html_to_text(html)[1] == "19 PG Students\n39 Scholars"
+
+
+def test_a_page_that_fails_gets_a_second_try(monkeypatch, tmp_path):
+    """The home page timed out while the image was built, so the chatbot didn't know the head of the department."""
+    monkeypatch.setattr(ingest, "OUTPUT_DIR", str(tmp_path))
+    monkeypatch.setattr(ingest.time, "sleep", lambda seconds: None)
+    answers = {"a": ["A"], "b": [None, "B"], "c": ["C"], "d": [None, None]}
+    monkeypatch.setattr(ingest, "URLS", list(answers))
+    monkeypatch.setattr(ingest, "ingest_url", lambda url: answers[url].pop(0))
+    assert ingest.ingest_all() == ["A", "C", "B"]
+    assert not any(answers.values())
+
+    tried = []
+    monkeypatch.setattr(ingest, "ingest_url", tried.append)  # the whole site is down
+    assert ingest.ingest_all() == [] and tried == ["a", "b", "c", "d"]
+
+
+@pytest.mark.parametrize("pages, minutes", [
+    ([14, 14], [720, 720]),
+    ([13, 14, 13], [15, 720, 15]),              # one page is missing: soon again
+    ([13] * 7, [15, 15, 15, 15, 720, 720, 720]),  # it seems to be gone for good
+    ([0] * 7, [15] * 7),                        # the site is down
+    ([None, 14], [15, 720]),                    # someone else is refreshing
+])
+def test_missing_pages_are_read_again_soon(monkeypatch, pages, minutes):
+    class Enough(BaseException):
+        pass
+
+    waits, results = [], iter(pages)
+
+    def sleep(seconds):
+        waits.append(seconds / 60)
+        if len(waits) == len(pages):
+            raise Enough
+
+    monkeypatch.setattr(knowledge, "refresh", lambda: (n := next(results)) and {"pages_scraped": n})
+    monkeypatch.setattr(knowledge.embeddings, "embed_query", lambda text: None)
+    monkeypatch.setattr(knowledge.vectorstore, "count", lambda: 0)
+    monkeypatch.setattr(knowledge.time, "sleep", sleep)
+    assert len(ingest.URLS) == 14 and knowledge.REFRESH_HOURS == 12
+    with pytest.raises(Enough):
+        knowledge._refresh_loop()
+    assert waits == minutes
 
 
 def test_error_page_does_not_overwrite_a_good_copy(monkeypatch):
