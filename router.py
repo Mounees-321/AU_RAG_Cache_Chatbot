@@ -66,8 +66,8 @@ _search_threads = ThreadPoolExecutor(max_workers=8, thread_name_prefix="web-sear
 # Search engines often refuse requests from cloud servers, and that looks the same
 # as finding nothing, so this can't claim that the web doesn't have the answer.
 NOT_FOUND_ANSWER = (
-    "I couldn't find this in the department pages, and a web search didn't turn "
-    "up an answer. Please try rephrasing your question, or contact the department office."
+    "I couldn't find this in the department pages, and a web search didn't turn up an answer. "
+    "Please try rephrasing your question, or contact the department: hodit@annauniv.edu, 044 2251 6020."
 )
 
 
@@ -120,6 +120,10 @@ FOLLOW_UP_RE = re.compile(
     r"above|same|former|latter|previous|other one|others)\b",
     re.IGNORECASE,
 )
+
+
+# Tamil, Hindi and the other Indian scripts. The search only understands English.
+INDIAN_SCRIPT_RE = re.compile(r"[\u0900-\u0dff]")
 
 
 def is_follow_up(question: str) -> bool:
@@ -196,9 +200,9 @@ def _run(question: str, history: list[dict], ask_kb, ask_web):
     if THANKS_RE.fullmatch(question):
         return _reply("Happy to help! Ask me anything else about the department.", kb_attempted=False)
 
-    if history and is_follow_up(question):
-        yield {"type": "status", "text": "Understanding your follow-up"}
-        standalone = generator.condense_question(question, history)
+    if (history and is_follow_up(question)) or INDIAN_SCRIPT_RE.search(question):
+        yield {"type": "status", "text": "Understanding your question"}
+        standalone = generator.condense_question(question, history or [])
         if standalone is None:
             # Caching an unresolved "who is she?" would serve it to other students
             return (yield from _answer(question, ask_kb, ask_web, cacheable=False))

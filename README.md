@@ -13,6 +13,7 @@ container, one port, about 300 MB of RAM with re-ranking off.
 For students:
 - Streaming answers with numbered links to the source pages
 - Follow-up questions ("what about PG?"), chat saved on the device
+- Questions in Tamil, Hindi and other Indian languages, answered in English
 - Clear labels for department answers, web answers and saved answers
 - Attendance, GPA and CGPA calculators, computed in the browser rather than by the LLM
 - Mobile layout, dark mode, voice input where the browser supports it
@@ -27,7 +28,7 @@ For maintainers:
 ## How a question is answered
 
 ```
-question ─► follow-up? rewrite as a standalone question
+question ─► follow-up or not in English? rewrite as a standalone English question
          ─► semantic cache ── hit ──────────────────────────► answer
                  │ miss
                  ▼

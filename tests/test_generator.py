@@ -248,6 +248,24 @@ def test_stream_retries_when_the_model_returns_nothing(monkeypatch):
     assert "empty response" in result["error"]
 
 
+def test_a_model_that_used_all_its_tokens_on_thinking_is_told_to_think_less(monkeypatch):
+    import generator as g
+
+    monkeypatch.setattr(g.time, "sleep", lambda seconds: None)
+    efforts, answers = [], iter([ConnectionError("a blip"), "", "Project A, Project B"])
+
+    def create(reasoning_effort, **kwargs):
+        efforts.append(reasoning_effort)
+        answer = next(answers)
+        if isinstance(answer, Exception):
+            raise answer
+        message = types.SimpleNamespace(content=answer)
+        return types.SimpleNamespace(choices=[types.SimpleNamespace(message=message, finish_reason="stop")])
+
+    assert g._call_groq_with_retry(_client(create), []) == "Project A, Project B"
+    assert efforts == ["medium", "medium", "low"]
+
+
 def test_chunks_of_one_page_share_a_citation_number():
     from generator import build_context_block
 

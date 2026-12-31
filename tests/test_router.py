@@ -351,6 +351,19 @@ def test_follow_up_is_answered_and_cached_as_a_standalone_question(monkeypatch):
     assert router.semantic_cache.check("How many PG students are there?")["answer"] == "42"
 
 
+@pytest.mark.parametrize("question", ["துறைத் தலைவர் யார்?", "HOD யார்?", "विभाग के प्रमुख कौन हैं?"])
+def test_question_in_an_indian_language_is_searched_in_english(monkeypatch, question):
+    """The search found nothing for it, and the student was told that the pages don't have the answer."""
+    import generator
+    import router
+
+    asked = _kb(monkeypatch, {"answer": "Dr. X", "sources": ["u"], "insufficient": False})
+    monkeypatch.setattr(generator, "condense_question", lambda q, h: "Who is the HOD?")
+
+    assert router.route_and_answer(question)["answer"] == "Dr. X"
+    assert asked == ["Who is the HOD?"]
+
+
 def test_unresolved_follow_up_is_not_cached(monkeypatch):
     import generator
     import router
