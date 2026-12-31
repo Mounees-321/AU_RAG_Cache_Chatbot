@@ -57,6 +57,8 @@ def evaluate_single(item: dict) -> dict:
 
     try:
         result = router.route_and_answer(question)
+        if result.get("error"):  # e.g. out of Groq quota: that isn't a wrong answer
+            raise RuntimeError(result["error"])
     except Exception as e:
         logger.error(f"Evaluation failed for {question!r}: {e}")
         return {

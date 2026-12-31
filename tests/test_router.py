@@ -405,3 +405,114 @@ def test_streaming_falls_back_to_web(monkeypatch):
     assert "".join(e["text"] for e in events if e["type"] == "token") == "From the web"
     assert events[-1]["result"]["used_search"] is True
     assert events[-1]["result"]["sources"] == ["https://web.example"]
+
+
+# ---- Many students at once -------------------------------------------------------
+
+def _ask_together(router, questions):
+    """Ask from one thread per question; returns the results in order."""
+    from concurrent.futures import ThreadPoolExecutor
+
+    with ThreadPoolExecutor(len(questions)) as pool:
+        return list(pool.map(router.route_and_answer, questions))
+
+
+def _slow_pipeline(monkeypatch, result):
+    import time
+
+    import generator
+
+    calls = []
+
+    def answer(q, *args):
+        calls.append(q)
+        time.sleep(0.2)
+        return result
+
+    monkeypatch.setattr(generator, "answer_question", answer)
+    return calls
+
+
+def test_same_question_at_the_same_moment_costs_one_llm_call(monkeypatch):
+    import router
+
+    calls = _slow_pipeline(monkeypatch, {"answer": "Dr. X", "sources": ["https://x"], "insufficient": False})
+    results = _ask_together(router, ["Who is the HOD?"] * 20 + ["who is the hod"] * 20)
+
+    assert len(calls) == 1
+    assert {r["answer"] for r in results} == {"Dr. X"}
+    assert [r["cache_hit"] for r in results].count(False) == 1
+
+
+def test_a_shared_failure_is_not_reported_as_a_cached_answer(monkeypatch):
+    import router
+
+    calls = _slow_pipeline(monkeypatch, {
+        "answer": "Try again", "sources": [], "insufficient": False, "error": "down", "retry_after": 5})
+    results = _ask_together(router, ["Who is the HOD?"] * 10)
+
+    assert len(calls) == 1
+    assert all(r["error"] == "down" and r["retry_after"] == 5 and not r["cache_hit"] for r in results)
+
+
+def test_when_the_first_student_leaves_the_next_one_still_gets_an_answer(monkeypatch):
+    import threading
+
+    import generator
+    import router
+
+    def stream(question, *args):
+        yield "Dr. "
+        yield "X"
+        return {"answer": "Dr. X", "sources": ["https://x"], "insufficient": False}
+
+    monkeypatch.setattr(generator, "stream_answer_question", stream)
+
+    first = router.stream_and_answer("Who is the HOD?")
+    while next(first)["type"] != "token":
+        pass
+    second = []
+    thread = threading.Thread(target=lambda: second.extend(router.stream_and_answer("Who is the HOD?")))
+    thread.start()
+    first.close()
+    thread.join(5)
+
+    assert second[-1]["result"]["answer"] == "Dr. X"
+    assert router._pending == {}
+
+
+def test_hanging_search_engine_does_not_hold_the_student_up(monkeypatch):
+    import threading
+    import time
+
+    import generator
+    import router
+
+    release = threading.Event()
+
+    class HangingDDGS:
+        def __init__(self, *args, **kwargs):
+            pass
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+        def text(self, query, max_results=5):
+            release.wait(10)
+            return []
+
+    monkeypatch.setattr(router, "DDGS", HangingDDGS)
+    monkeypatch.setattr(router, "SEARCH_DEADLINE", 0.2)
+    monkeypatch.setattr(generator, "answer_question", lambda q, *args: {
+        "answer": generator.INSUFFICIENT_MARKER, "sources": [], "insufficient": True})
+
+    start = time.monotonic()
+    result = router.route_and_answer("placement statistics")
+    release.set()
+
+    assert time.monotonic() - start < 2
+    assert result["not_found"] is True
+    assert result["answer"] == router.NOT_FOUND_ANSWER

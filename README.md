@@ -6,7 +6,7 @@ web search when the pages don't have the answer, and reuses earlier answers
 through a semantic cache to stay within a free LLM quota.
 
 **Stack:** FastAPI, ChromaDB, Groq, ONNX Runtime, Redis (optional). One
-container, one port, about 330 MB of RAM with re-ranking off.
+container, one port, about 300 MB of RAM with re-ranking off.
 
 ## Features
 
@@ -21,7 +21,8 @@ For maintainers:
 - Pages are re-scraped every 12 hours; only changed text is re-indexed
 - Drop syllabus PDFs or notes into [`documents/`](documents/README.md) to teach it more
 - Ratings and unanswered questions are recorded, so you can see what's missing
-- Rate limits protect the LLM quota
+- When many students ask the same thing at once, the LLM is asked only once
+- Keeps working when Groq, Redis, the search engines or the department site fail
 
 ## How a question is answered
 
@@ -35,6 +36,10 @@ question ─► follow-up? rewrite as a standalone question
                                                          ▼
                                              web search ─► Groq ─► answer + cache (1 h)
 ```
+
+The search looks through small pieces of text, then gives Groq the whole page of the best
+match, if it isn't too long, plus matches on other pages. Saved answers last a day at most
+and are dropped at midnight, or as soon as the pages change.
 
 ## Run locally
 
@@ -62,7 +67,8 @@ department pages in the background, which takes a minute or two. API docs are at
 The free plan sleeps after 15 idle minutes, and the next visitor waits about a minute.
 Its disk is temporary, so ratings are lost when it sleeps. The in-memory cache is too,
 unless you set `REDIS_URL` to a Redis with vector search, such as a Redis Cloud
-database. Render's own Key Value service has no vector search.
+database. Render's own Key Value service has no vector search. Render itself advises
+against the free plan for production, so use a paid instance once students rely on it.
 
 ### Any server with Docker
 
@@ -87,16 +93,28 @@ git add -f data/raw && git commit -m "Add department page snapshot"
 Run one worker process only: rate limits, the in-memory cache and the refresh
 schedule live in that process.
 
+### Before you share it with students
+
+- **LLM quota.** Groq's free plan allows 100 requests a day for each model (December
+  2026). The app uses two models, so about 200 *new* questions a day get an answer.
+  Repeated questions come from the cache and cost nothing. Once the quota is used up,
+  students are told when to try again. For a whole department, add billing at Groq.
+- **Web search** uses public search engines without a key, and they often refuse cloud
+  servers. The chatbot then says that a web search didn't help. The reliable fix is to
+  add what's missing to [`documents/`](documents/README.md).
+- **Old pages.** The chatbot only knows what the department publishes. If a schedule on
+  the site is from a past semester, it says so instead of guessing.
+
 ## Configuration
 
 All settings are environment variables, documented in [`.env.example`](.env.example).
 Only `GROQ_API_KEY` is required.
 
 **Cache threshold.** `SEMANTIC_CACHE_THRESHOLD` is a cosine distance, so lower is
-stricter. Distance alone is not enough: "syllabus for semester 3" and "semester 4" are
-only 0.04 apart. A cached answer is therefore reused only if both questions also agree
-on numbers, course codes and contrasting words such as UG/PG or B.Tech/M.Tech. If you
-see a wrong match in the logs, add the word to `_CONTRASTS` in `semantic_cache.py`.
+stricter. Distance alone is not enough: "is there a lab on Monday" and "on Tuesday" are
+only 0.04 apart. A cached answer is therefore reused only if both questions also use the
+same important words. Words that don't matter are listed in `_FILLER`, and different ways
+to say the same thing in `_SAME_MEANING`, both in `semantic_cache.py`.
 
 ## Maintain
 
@@ -106,6 +124,12 @@ Set `ADMIN_TOKEN` (Render generates one), then:
 curl -H "Authorization: Bearer $ADMIN_TOKEN" https://your-app/admin/feedback          # what it couldn't answer
 curl -X POST -H "Authorization: Bearer $ADMIN_TOKEN" https://your-app/admin/refresh   # re-scrape now
 ```
+
+A refresh runs in the background for a minute or more. `/status` shows `"refreshing": true`
+until it is done.
+
+The image is built with the exact package versions in `constraints.txt`, so a new release
+of a library can't break a deploy. The file explains how to upgrade them.
 
 To index more pages, add them to `URLS` in `ingest.py`.
 
@@ -145,4 +169,5 @@ quoting any accuracy figure.
 | "Department pages unavailable" | See [the snapshot steps](#if-the-host-cant-reach-the-department-site) |
 | Logs say "using the in-memory semantic cache" | Expected without Redis, or if your Redis has no search module |
 | Out-of-memory restarts | Set `RERANK_ENABLED=false` |
-| Frequent "try again" errors | Groq rate limit: check your quota at console.groq.com |
+| "Reached its limit for new questions" | Groq's daily quota is used up: see [above](#before-you-share-it-with-students) |
+| "The answer service isn't responding" | Groq is down or `GROQ_MODEL` was retired: the log says which |

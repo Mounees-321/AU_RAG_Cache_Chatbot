@@ -37,6 +37,19 @@ def check_backend() -> bool:
         return False
 
 
+def describe_error(error: requests.exceptions.RequestException) -> str:
+    """What to tell the student. The API explains most problems itself, e.g. when to try again."""
+    if isinstance(error, requests.exceptions.ConnectionError):
+        return "Can't reach the backend. Make sure it's running: `uvicorn main:app --reload`"
+    if isinstance(error, requests.exceptions.Timeout):
+        return "The request timed out. Please try again."
+    try:
+        detail = error.response.json()["detail"]
+    except (AttributeError, KeyError, TypeError, ValueError):
+        detail = None
+    return detail if isinstance(detail, str) else f"Server error: {error}"
+
+
 # ---- Session state ---------------------------------------------------
 
 if "messages" not in st.session_state:
@@ -94,6 +107,9 @@ for msg in st.session_state.messages:
         st.write(msg["question"])
 
     with st.chat_message("assistant"):
+        if "error" in msg:
+            st.error(msg["error"])
+            continue
         st.write(msg["answer"])
 
         # Routing badge — shows whether this came from the semantic cache,
@@ -155,32 +171,10 @@ def ask_question(question: str):
                     "response_time_seconds": data.get("response_time_seconds"),
                 })
 
-            except requests.exceptions.ConnectionError:
-                error_msg = (
-                    "Can't reach the backend. Make sure it's running: "
-                    "`uvicorn main:app --reload`"
-                )
+            except requests.exceptions.RequestException as e:
+                error_msg = describe_error(e)
                 st.error(error_msg)
-                st.session_state.messages.append({
-                    "question": question, "answer": error_msg,
-                    "sources": [], "used_search": False, "response_time_seconds": None,
-                })
-
-            except requests.exceptions.Timeout:
-                error_msg = "The request timed out. Please try again."
-                st.error(error_msg)
-                st.session_state.messages.append({
-                    "question": question, "answer": error_msg,
-                    "sources": [], "used_search": False, "response_time_seconds": None,
-                })
-
-            except requests.exceptions.HTTPError as e:
-                error_msg = f"Server error: {e}"
-                st.error(error_msg)
-                st.session_state.messages.append({
-                    "question": question, "answer": error_msg,
-                    "sources": [], "used_search": False, "response_time_seconds": None,
-                })
+                st.session_state.messages.append({"question": question, "error": error_msg})
 
 
 # Handle example-question button clicks from the sidebar

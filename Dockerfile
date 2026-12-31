@@ -8,8 +8,8 @@ ENV PATH=/home/app/.local/bin:$PATH \
     PYTHONUNBUFFERED=1 \
     FASTEMBED_CACHE_PATH=/home/app/.cache/fastembed
 
-COPY requirements.txt .
-RUN pip install --user --no-cache-dir -r requirements.txt
+COPY requirements.txt constraints.txt ./
+RUN pip install --user --no-cache-dir -r requirements.txt -c constraints.txt
 
 # Bake the models into the image so a cold start downloads nothing
 COPY embeddings.py .
@@ -24,4 +24,7 @@ RUN python knowledge.py || echo "Knowledge base not built; will retry at startup
 
 EXPOSE 8000
 # One worker on purpose: see main.py
-CMD ["sh", "-c", "exec uvicorn main:app --host 0.0.0.0 --port ${PORT:-8000}"]
+# keep-alive: longer than Render's proxy keeps connections open (75 s), or it would
+#   sometimes send a request down one that has just been closed, a random 502
+# graceful shutdown: let running answers finish, but end before the host kills the app (30 s)
+CMD ["sh", "-c", "exec uvicorn main:app --host 0.0.0.0 --port ${PORT:-8000} --timeout-keep-alive 120 --timeout-graceful-shutdown 25"]

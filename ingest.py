@@ -54,7 +54,7 @@ URLS = [
 PAGE_TITLES = {
     "coursesoffered": "Courses offered",
     "academicschedule": "Academic schedule: class, last working and exam dates",
-    "teaching": "Teaching faculty and professors",
+    "teaching": "Teaching faculty and professors: designation, specialization, areas of interest",
     "nonteaching": "Non-teaching staff",
     "deptfacilities": "Labs and facilities",
     "studentsassociation": "Students' association",

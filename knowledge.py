@@ -17,6 +17,7 @@ import time
 from dotenv import load_dotenv
 
 import chunker
+import embeddings
 import ingest
 import reranker
 import semantic_cache
@@ -29,6 +30,7 @@ logger = logging.getLogger(__name__)
 
 REFRESH_HOURS = float(os.getenv("KB_REFRESH_HOURS", "12"))  # 0 disables scheduled refreshes
 RETRY_SECONDS = 15 * 60  # wait after a refresh where the site was unreachable
+STARTUP_DELAY = 30  # seconds; leaves a slow instance's CPU to the visitor who woke it up
 
 _refresh_lock = threading.Lock()
 _status = {"refreshing": False, "last_refreshed": None, "pages_scraped": None}
@@ -64,9 +66,12 @@ def refresh() -> dict | None:
 
 def _refresh_loop() -> None:
     try:
+        embeddings.embed_query("warm up")
         reranker.warm_up()
+        if vectorstore.count() > 0:  # there is something to answer from already
+            time.sleep(STARTUP_DELAY)
     except Exception as e:
-        logger.warning(f"Could not warm up the re-ranker: {e!r}")
+        logger.warning(f"Could not warm up the models: {e!r}")
     while True:
         try:
             result = refresh()

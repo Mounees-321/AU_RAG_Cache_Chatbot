@@ -33,7 +33,8 @@ header { display: flex; align-items: center; gap: 8px; padding: 10px 16px; borde
 
 main { flex: 1; overflow-y: auto; padding: 24px 16px; }
 #welcome, #messages, #composer, footer .note { max-width: 720px; margin-inline: auto; }
-#welcome h1 { font-size: 26px; line-height: 1.25; text-wrap: balance; margin: 5vh 0 8px; }
+.brand h1 { font-size: inherit; margin: 0; }
+#welcome h2 { font-size: 26px; line-height: 1.25; text-wrap: balance; margin: 5vh 0 8px; }
 #welcome p { color: var(--muted); margin: 0 0 20px; }
 #suggestions { list-style: none; margin: 0; padding: 0; border-top: 1px solid var(--line); }
 #suggestions li { border-bottom: 1px solid var(--line); }

@@ -129,7 +129,7 @@ def rerank(query: str, candidates: list[dict], top_n: int = RERANK_TOP_N) -> lis
 
 def retrieve_and_rerank(query: str, retrieve_k: int = RETRIEVE_TOP_K, rerank_n: int = RERANK_TOP_N) -> list[dict]:
     """
-    Full pipeline: vector search -> cross-encoder re-rank.
+    Full pipeline: vector search -> cross-encoder re-rank -> whole page of the best hit.
     This is the function later phases (generator.py, router.py) will call.
     """
     logger.info(f"Retrieving top {retrieve_k} candidates for: {query!r}")
@@ -140,9 +140,7 @@ def retrieve_and_rerank(query: str, retrieve_k: int = RETRIEVE_TOP_K, rerank_n: 
         return []
 
     logger.info(f"Re-ranking {len(candidates)} candidates -> top {rerank_n}")
-    reranked = rerank(query, candidates, top_n=rerank_n)
-
-    return reranked
+    return vectorstore.read_best_page(rerank(query, candidates, top_n=rerank_n))
 
 
 def is_confident(reranked_results: list[dict], threshold: float = CONFIDENCE_THRESHOLD) -> bool:

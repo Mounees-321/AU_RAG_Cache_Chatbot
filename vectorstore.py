@@ -42,8 +42,9 @@ CHROMA_DIR = os.path.join("data", "chroma_db")
 COLLECTION_NAME = "au_it_department_v2"  # v2: ONNX embeddings, content-hashed ids
 
 DEFAULT_TOP_K = 20  # how many candidates to pull before re-ranking (Phase 3)
-BATCH_SIZE = 4  # small on purpose: 32 peaks near 800 MB of RAM, 4 near 330 MB
+BATCH_SIZE = 4  # chunks saved, and so searchable, at a time
 RRF_K = 60  # standard reciprocal-rank-fusion constant
+CONTEXT_CHARS = 8000  # about 2,200 tokens. Every department page but the journal list fits
 
 STOPWORDS = set(
     "a an and are at by can do does for from have how i in is it many me much my of on or "
@@ -54,7 +55,7 @@ STOPWORDS = set(
 # ---- Core functions -------------------------------------------------------
 
 _collection = None
-_keyword_index = None  # (chunks, per-chunk term counts, document frequency, average length)
+_keyword_index = None  # (chunks, per-chunk term counts, document frequency, average length, page texts)
 _lock = threading.RLock()
 
 
@@ -143,7 +144,15 @@ def build_vectorstore():
 
 
 def _tokenize(text: str) -> list[str]:
-    return [t for t in re.findall(r"[a-z0-9]+", text.lower()) if t not in STOPWORDS]
+    words = [t for t in re.findall(r"[a-z0-9]+", text.lower()) if t not in STOPWORDS]
+    # "professors" must find "Professor"
+    return [w[:-1] if len(w) > 3 and w.endswith("s") and not w.endswith("ss") else w for w in words]
+
+
+def _join(chunks: list[str]) -> str:
+    """Put a page back together: a chunk can start with the last words of the one before it."""
+    text = re.sub(r"(?<!\w)([^\0]{1,100})\0\1(?!\w)", r"\1", "\0".join(chunks))
+    return text.replace("\0.", ".").replace("\0", "\n")
 
 
 def _get_keyword_index():
@@ -160,16 +169,22 @@ def _get_keyword_index():
                 }
                 for chunk_id, text, meta in zip(data["ids"], data["documents"], data["metadatas"])
             ]
+            pages = {}
+            for meta, text in sorted(
+                zip(data["metadatas"], data["documents"]), key=lambda pair: pair[0].get("chunk_index", 0)
+            ):
+                pages.setdefault(meta.get("source_url"), []).append(text)
             terms = [Counter(_tokenize(_searchable(c))) for c in chunks]
             frequency = Counter(term for counts in terms for term in counts)
             average = sum(sum(t.values()) for t in terms) / max(len(terms), 1)
-            _keyword_index = (chunks, terms, frequency, average or 1.0)
+            _keyword_index = (
+                chunks, terms, frequency, average or 1.0, {url: _join(texts) for url, texts in pages.items()})
         return _keyword_index
 
 
 def keyword_search(question: str, top_k: int) -> list[dict]:
     """BM25 search: finds exact course codes and names that embeddings blur."""
-    chunks, terms, frequency, average = _get_keyword_index()
+    chunks, terms, frequency, average, _ = _get_keyword_index()
     query_terms = set(_tokenize(question))
     scored = []
     for chunk, counts in zip(chunks, terms):
@@ -225,6 +240,28 @@ def query(question: str, top_k: int = DEFAULT_TOP_K) -> list[dict]:
 
     except Exception as e:
         raise VectorStoreError("query", str(e)) from e
+
+
+def read_best_page(hits: list[dict]) -> list[dict]:
+    """
+    Small chunks are good for finding the right page, but not for answering from it:
+    "It also includes a Cisco switch" doesn't say which lab that is, and the labs are
+    spread over many chunks. So give the model the whole page of the best hit, unless
+    it's too long, and then the hits on other pages that still fit.
+    """
+    if not hits:
+        return []
+    best = hits[0]
+    page = _get_keyword_index()[4].get(best["source_url"], "")
+    if not 0 < len(page) <= CONTEXT_CHARS:
+        return hits
+
+    result, room = [{**best, "text": page}], CONTEXT_CHARS - len(page)
+    for hit in hits:
+        if hit["source_url"] != best["source_url"] and len(hit["text"]) <= room:
+            result.append(hit)
+            room -= len(hit["text"])
+    return result
 
 
 # ---- CLI -------------------------------------------------------------

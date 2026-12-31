@@ -8,6 +8,7 @@ insufficient-context detection, and retry/backoff behavior.
 
 import sys
 import os
+import types
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 
 import pytest
@@ -182,10 +183,17 @@ CHUNKS = [
 ]
 
 
-def _stream(monkeypatch, pieces):
-    """Run stream_answer against a fake Groq stream; returns (yielded text, result)."""
-    import types
+def _client(create):
+    return types.SimpleNamespace(chat=types.SimpleNamespace(completions=types.SimpleNamespace(create=create)))
 
+
+def _chunk(text, finish_reason=None):
+    delta = types.SimpleNamespace(content=text)
+    return types.SimpleNamespace(choices=[types.SimpleNamespace(delta=delta, finish_reason=finish_reason)])
+
+
+def _stream(monkeypatch, pieces, finish_reason="stop", interval=0):
+    """Run stream_answer against a fake Groq stream; returns (yielded text, result)."""
     import generator as g
 
     def create(**kwargs):
@@ -193,13 +201,14 @@ def _stream(monkeypatch, pieces):
             for piece in pieces:
                 if isinstance(piece, Exception):
                     raise piece
-                delta = types.SimpleNamespace(content=piece)
-                yield types.SimpleNamespace(choices=[types.SimpleNamespace(delta=delta)])
+                yield _chunk(piece)
+            if finish_reason:
+                yield _chunk(None, finish_reason)
         return chunks()
 
-    client = types.SimpleNamespace(chat=types.SimpleNamespace(completions=types.SimpleNamespace(create=create)))
-    monkeypatch.setattr(g, "get_groq_client", lambda: client)
+    monkeypatch.setattr(g, "get_groq_client", lambda: _client(create))
     monkeypatch.setattr(g, "RETRY_BACKOFF_SECONDS", 0)
+    monkeypatch.setattr(g, "STREAM_INTERVAL", interval)
 
     out, run = [], g.stream_answer("q", CHUNKS)
     while True:
@@ -213,7 +222,7 @@ def test_stream_yields_text_as_it_arrives(monkeypatch):
     out, result = _stream(monkeypatch, ["The ", None, "answer ", "[1]"])
     assert out == ["The ", "answer ", "[1]"]
     assert result["answer"] == "The answer [1]"
-    assert result["sources"] == ["https://x/1", "https://x/2"]
+    assert result["sources"] == ["https://x/1"]  # the page it cites, not everything that was searched
 
 
 def test_stream_never_leaks_the_insufficient_marker(monkeypatch):
@@ -252,3 +261,199 @@ def test_no_chunks_means_no_llm_call(monkeypatch):
 
     monkeypatch.setattr(g, "get_groq_client", lambda: None)
     assert g.generate_answer("q", [])["insufficient"] is True
+
+
+def test_stream_that_just_stops_is_an_error_not_an_answer(monkeypatch):
+    """A dropped connection ends the stream without an exception. Half an answer must not be cached."""
+    _, result = _stream(monkeypatch, ["The last date is "], finish_reason=None)
+    assert "error" in result
+
+
+def test_answer_that_hits_the_length_limit_says_so(monkeypatch):
+    out, result = _stream(monkeypatch, ["| a very long table"], finish_reason="length")
+    assert "cut short" in result["answer"]
+    assert "".join(out) == result["answer"]
+
+
+def test_fast_tokens_are_sent_in_batches(monkeypatch):
+    out, result = _stream(monkeypatch, ["word "] * 100, interval=60)
+    assert len(out) == 2
+    assert "".join(out).strip() == result["answer"]
+
+
+def test_leaving_mid_answer_stops_the_model(monkeypatch):
+    import generator as g
+
+    closed = []
+
+    def create(**kwargs):
+        try:
+            for _ in range(100):
+                yield _chunk("word ")
+        finally:
+            closed.append(True)
+
+    monkeypatch.setattr(g, "get_groq_client", lambda: _client(create))
+    run = g.stream_answer("q", CHUNKS)
+    next(run)
+    run.close()
+    assert closed == [True]
+
+
+# ---- Rate limits ---------------------------------------------------------------
+
+class RateLimited(Exception):
+    status_code = 429
+
+    def __init__(self, wait):
+        super().__init__(f"Rate limit reached: Limit 8000, Used 7401. Try again in {wait}s")
+        self.response = types.SimpleNamespace(headers={"retry-after": str(wait)})
+
+
+def _limited_client(waits):
+    """A client whose models are over their limit, for the ones in waits. Records the models called."""
+    calls = []
+
+    def create(model, **kwargs):
+        calls.append(model)
+        if model in waits:
+            raise RateLimited(waits[model])
+        message = types.SimpleNamespace(content="Answer")
+        return types.SimpleNamespace(choices=[types.SimpleNamespace(message=message, finish_reason="stop")])
+
+    return _client(create), calls
+
+
+def test_rate_limited_model_is_skipped_without_waiting(monkeypatch):
+    import generator as g
+
+    monkeypatch.setattr(g.time, "sleep", lambda s: pytest.fail("must not wait") if s else None)
+    client, calls = _limited_client({g.GROQ_MODEL: 600})
+
+    assert g._call_groq_with_retry(client, []) == "Answer"
+    assert g._call_groq_with_retry(client, []) == "Answer"
+    # The second question doesn't ask the limited model again
+    assert calls == [g.GROQ_MODEL, g.GROQ_FALLBACK_MODEL, g.GROQ_FALLBACK_MODEL]
+
+
+def test_when_every_model_is_limited_students_are_told_how_long(monkeypatch):
+    import generator as g
+
+    client, calls = _limited_client({m: 600 for m in g.MODELS})
+    monkeypatch.setattr(g, "get_groq_client", lambda: client)
+
+    first, second = g.generate_answer("q", CHUNKS), g.generate_answer("q", CHUNKS)
+    assert len(calls) == 2  # none for the second question
+    for result in (first, second):
+        assert 590 < result["retry_after"] <= 600
+        assert "10 minutes" in result["answer"]
+
+
+def test_short_rate_limit_is_waited_out(monkeypatch):
+    import generator as g
+
+    waited = []
+    waits = {m: 3 for m in g.MODELS}
+    client, calls = _limited_client(waits)
+
+    def sleep(seconds):
+        waited.append(seconds)
+        if seconds:
+            waits.clear()
+            g._rate_limited_until.clear()
+
+    monkeypatch.setattr(g.time, "sleep", sleep)
+    assert g._call_groq_with_retry(client, []) == "Answer"
+    assert 2.9 < max(waited) <= 3
+
+
+def test_unreliable_model_is_asked_last(monkeypatch):
+    import generator as g
+
+    calls = []
+
+    def create(model, **kwargs):
+        calls.append(model)
+        if model == g.GROQ_MODEL:
+            raise TimeoutError("timed out")
+        message = types.SimpleNamespace(content="Answer")
+        return types.SimpleNamespace(choices=[types.SimpleNamespace(message=message)])
+
+    client = _client(create)
+    g._call_groq_with_retry(client, [])
+    g._call_groq_with_retry(client, [])
+    assert calls == [g.GROQ_MODEL, g.GROQ_FALLBACK_MODEL, g.GROQ_FALLBACK_MODEL]
+
+
+# ---- Citations -----------------------------------------------------------------
+
+@pytest.mark.parametrize("written, shown, sources", [
+    ("A [1]. B [2].", "A [1]. B [2].", ["https://x/1", "https://x/2"]),
+    # What gpt-oss really writes, whatever the prompt asks for
+    ("A\u30101\u3011. B\u30102\u3011.", "A[1]. B[2].", ["https://x/1", "https://x/2"]),
+    ("A \u30101\u2020L1-L4\u3011", "A [1]", ["https://x/1"]),
+    ("A [Source 1]", "A [1]", ["https://x/1"]),
+    ("A [Source 1: https://x/1]", "A [1]", ["https://x/1"]),
+    ("A [1, 2]", "A [1][2]", ["https://x/1", "https://x/2"]),
+    # Only cited pages are listed, and they are renumbered to match
+    ("B [2]. A [1]. B [2].", "B [1]. A [2]. B [1].", ["https://x/2", "https://x/1"]),
+    ("B \u30102\u3011", "B [1]", ["https://x/2"]),
+    # Nothing cited: list what was searched
+    ("A", "A", ["https://x/1", "https://x/2"]),
+    # A source that doesn't exist
+    ("A \u30109\u3011B", "A B", ["https://x/1", "https://x/2"]),
+    # Not citations
+    ("[Fees](https://x/fees) in [2024] at [10:30]", "[Fees](https://x/fees) in [2024] at [10:30]",
+     ["https://x/1", "https://x/2"]),
+])
+def test_citations_match_the_listed_sources(monkeypatch, written, shown, sources):
+    import generator as g
+
+    monkeypatch.setattr(g, "get_groq_client", lambda: None)
+    monkeypatch.setattr(g, "_call_groq_with_retry", lambda client, messages: written)
+    result = g.generate_answer("q", CHUNKS)
+    assert (result["answer"], result["sources"]) == (shown, sources)
+
+    # Streamed one character at a time, students see exactly the same
+    out, streamed = _stream(monkeypatch, list(written))
+    assert (streamed["answer"], streamed["sources"]) == (shown, sources)
+    assert "".join(out) == shown
+
+
+def test_special_hyphens_and_spaces_become_plain(monkeypatch):
+    out, result = _stream(monkeypatch, ["Mail a\u2011b@x.edu by 30\u201104\u20112099, Sem\u202f6"])
+    assert result["answer"] == "Mail a-b@x.edu by 30-04-2099, Sem 6"
+    assert "".join(out) == result["answer"]
+
+
+@pytest.fixture
+def new_years_eve(monkeypatch):
+    from datetime import date
+
+    import generator as g
+
+    monkeypatch.setattr(g, "_today", lambda: date(2026, 12, 31))
+    return g
+
+
+def test_past_dates_are_marked_for_the_model(new_years_eve):
+    text = "Classes end 30-04-2025 | Exams 05.01.2027 | Today 31/12/2026 | Room 99-99-2020 | Regulation 2023"
+    _, user = new_years_eve._build_messages("q", [{"text": text, "source_url": "https://x"}])
+    assert text.replace("30-04-2025", "30-04-2025 (PAST)") in user["content"]
+
+
+@pytest.mark.parametrize("answer, outdated", [
+    ("The last working day this semester is 30\u201104\u20112025.", True),
+    ("Classes began on 06-01-2025 and end on 30-04-2025.", True),
+    ("Classes began on 01-12-2026 and end on 30-04-2027.", False),
+    ("The exam is today, 31-12-2026.", False),
+    ("There are 887 students under Regulation 2023.", False),
+])
+def test_students_are_told_when_a_schedule_is_outdated(monkeypatch, new_years_eve, answer, outdated):
+    """Even if the model calls it "this semester", which it does."""
+    out, result = _stream(monkeypatch, list(answer))
+    assert result["answer"].endswith(new_years_eve.PAST_DATES_NOTE) == outdated
+    assert "".join(out) == result["answer"]
+
+    monkeypatch.setattr(new_years_eve, "_call_groq_with_retry", lambda client, messages: answer)
+    assert new_years_eve.generate_answer("q", CHUNKS)["answer"] == result["answer"]

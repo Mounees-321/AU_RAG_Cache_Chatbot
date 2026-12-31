@@ -73,6 +73,45 @@ def test_keyword_search_finds_exact_course_codes(collection):
     assert vectorstore.keyword_search("what is IT5402", 5)[0]["source_url"] == "https://x/b"
 
 
+def test_keyword_search_treats_plurals_alike(collection):
+    vectorstore.sync_chunks(_chunks("https://x/a", "Dr. A is a Professor and works on the blockchain project of the lab."))
+    assert vectorstore.keyword_search("which professors have projects", 5)
+
+
+LABS = "\n".join(
+    f"Lab {name}\nThis lab is on floor {n}. It has {n}0 computers. It also includes a switch and a data server for "
+    f"the students who work on their projects there. Ask the lab assistant for the timings of lab {name}."
+    for n, name in enumerate(["Alpha", "Beta", "Gamma", "Delta", "Epsilon", "Zeta", "Eta", "Theta"], 1))
+
+
+def test_the_model_reads_the_whole_page_of_the_best_hit(collection):
+    """It listed only the labs whose names were in the chunks that were found."""
+    vectorstore.sync_chunks(_chunks("https://x/labs", LABS) + _chunks("https://x/hod", OLD))
+    assert len(collection.rows) > 4
+    lab = vectorstore.keyword_search("lab beta", 1)
+    hod = vectorstore.keyword_search("head of the department", 1)
+
+    context = vectorstore.read_best_page(lab + hod)
+    assert [(c["source_url"], c["text"]) for c in context] == [("https://x/labs", LABS), ("https://x/hod", OLD)]
+    assert vectorstore.read_best_page([]) == []
+
+
+def test_a_page_that_is_too_long_is_not_read_whole(collection):
+    vectorstore.sync_chunks(_chunks("https://x/labs", LABS * 10))
+    hits = vectorstore.keyword_search("lab beta", 8)
+    assert vectorstore.read_best_page(hits) == hits
+
+
+@pytest.mark.parametrize("chunks, page", [
+    (["Dr. A\nProfessor\nDr. B", "Dr. B\nReader"], "Dr. A\nProfessor\nDr. B\nReader"),   # overlap
+    (["a disk of 500GB", ". It also has"], "a disk of 500GB. It also has"),               # split between sentences
+    (["The lab has data", "and servers"], "The lab has data\nand servers"),               # the same letter is no overlap
+    (["the database", "base stations"], "the database\nbase stations"),
+])
+def test_pages_are_put_back_together(chunks, page):
+    assert vectorstore._join(chunks) == page
+
+
 def test_refresh_clears_cached_answers_only_when_content_changed(collection, monkeypatch):
     chunks = _chunks("https://x/it", OLD)
     monkeypatch.setattr(ingest, "ingest_all", lambda: [{"url": "https://x/it"}])

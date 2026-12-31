@@ -72,8 +72,12 @@ def stub_external_dependencies(monkeypatch, tmp_path):
     monkeypatch.setattr(embeddings, "embed_query", fake_embed_query)
 
     # Every test starts with an empty in-memory cache and no rate-limit history
+    import generator
     import rate_limit
     import semantic_cache
+
+    generator._rate_limited_until.clear()
+    generator._unreliable_until.clear()
 
     monkeypatch.setattr(semantic_cache, "_cache", semantic_cache.MemoryCache(fake_embed_query, 0.15))
     monkeypatch.setattr(semantic_cache, "_backend", "memory")

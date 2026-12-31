@@ -43,6 +43,8 @@ Requires:
 import argparse
 import logging
 import re
+import threading
+from concurrent.futures import ThreadPoolExecutor
 
 from ddgs import DDGS
 
@@ -57,11 +59,15 @@ logger = logging.getLogger(__name__)
 # ---- Config -------------------------------------------------------------
 
 SEARCH_RESULT_COUNT = 5
-SEARCH_TIMEOUT = 10  # seconds
+SEARCH_TIMEOUT = 5    # seconds per search engine; ddgs tries several, one after another
+SEARCH_DEADLINE = 12  # seconds for all of them together
+_search_threads = ThreadPoolExecutor(max_workers=8, thread_name_prefix="web-search")
 
+# Search engines often refuse requests from cloud servers, and that looks the same
+# as finding nothing, so this can't claim that the web doesn't have the answer.
 NOT_FOUND_ANSWER = (
-    "I couldn't find this in the department pages or on the web. Please try "
-    "rephrasing your question, or contact the department office."
+    "I couldn't find this in the department pages, and a web search didn't turn "
+    "up an answer. Please try rephrasing your question, or contact the department office."
 )
 
 
@@ -75,14 +81,18 @@ def web_search(query: str, max_results: int = SEARCH_RESULT_COUNT) -> list[dict]
     """
     logger.info(f"Falling back to live web search for: {query!r}")
 
-    try:
+    def search():
         with DDGS(timeout=SEARCH_TIMEOUT) as ddgs:
-            raw_results = list(ddgs.text(query, max_results=max_results))
+            return list(ddgs.text(query, max_results=max_results))
+
+    running = _search_threads.submit(search)
+    try:
+        raw_results = running.result(timeout=SEARCH_DEADLINE)
     except Exception as e:
-        # Don't crash the whole request over a search failure — log it and
-        # let the caller (route_and_answer) handle the empty-results case.
-        logger.error(f"Web search failed: {e}")
-        raise SearchFallbackError(query, str(e)) from e
+        running.cancel()  # if it was still waiting for a free thread
+        # Don't crash the whole request over a search failure: the caller
+        # (route_and_answer) logs it and handles the empty-results case.
+        raise SearchFallbackError(query, repr(e)) from e
 
     # Reshape into the same format as vectorstore/reranker chunks, so
     # generator.build_context_block() can consume either interchangeably.
@@ -129,6 +139,47 @@ def _reply(answer: str, sources: list[str] = (), **flags) -> dict:
     }
 
 
+class _Pending:
+    """An answer being worked on right now."""
+
+    def __init__(self):
+        self.done = threading.Event()
+        self.result = None  # stays None if the student left before it was finished
+
+
+PENDING_TIMEOUT = 60  # seconds to wait for someone else's answer before working on our own
+_pending: dict[str, _Pending] = {}
+_pending_lock = threading.Lock()
+
+
+def _share(key: str, answer):
+    """
+    Run answer(), unless the same question is being answered at this moment:
+    then wait for that result. Without this, a class asked to try the chatbot
+    together costs forty LLM calls instead of one, which is more than a free
+    quota allows per minute.
+    """
+    while True:
+        with _pending_lock:
+            theirs = _pending.get(key)
+            if theirs is None:
+                ours = _pending[key] = _Pending()
+        if theirs is None:
+            try:
+                ours.result = yield from answer()
+                return ours.result
+            finally:
+                with _pending_lock:
+                    del _pending[key]
+                ours.done.set()
+
+        yield {"type": "status", "text": "Searching department pages"}
+        if not theirs.done.wait(PENDING_TIMEOUT):
+            return (yield from answer())
+        if theirs.result is not None:
+            return {**theirs.result, "cache_hit": "error" not in theirs.result}
+
+
 def _run(question: str, history: list[dict], ask_kb, ask_web):
     """
     The routing logic, shared by the plain and streaming entry points. A
@@ -145,14 +196,20 @@ def _run(question: str, history: list[dict], ask_kb, ask_web):
     if THANKS_RE.fullmatch(question):
         return _reply("Happy to help! Ask me anything else about the department.", kb_attempted=False)
 
-    cacheable = True
     if history and is_follow_up(question):
         yield {"type": "status", "text": "Understanding your follow-up"}
         standalone = generator.condense_question(question, history)
-        # Caching an unresolved "who is she?" would serve it to other students
-        cacheable = standalone is not None
-        question = standalone or question
+        if standalone is None:
+            # Caching an unresolved "who is she?" would serve it to other students
+            return (yield from _answer(question, ask_kb, ask_web, cacheable=False))
+        question = standalone
 
+    return (yield from _share(
+        semantic_cache.normalize(question), lambda: _answer(question, ask_kb, ask_web)))
+
+
+def _answer(question: str, ask_kb, ask_web, cacheable: bool = True):
+    """Answer a standalone question: cache -> knowledge base -> web. A generator like _run()."""
     # ---- Step 0: semantic cache gate ----------------------------------
     # This check happens BEFORE any retrieval/reranking/LLM work, so a hit
     # is a genuine full-pipeline bypass, not just a skipped LLM call.
@@ -189,7 +246,8 @@ def _run(question: str, history: list[dict], ask_kb, ask_web):
 
         if result.get("error"):
             # Not cached — an outage shouldn't be served up as an "answer"
-            return _reply(result["answer"], used_search=used_search, error=result["error"])
+            return _reply(result["answer"], used_search=used_search,
+                          error=result["error"], retry_after=result.get("retry_after"))
 
         if cacheable:
             semantic_cache.store(question, result["answer"], result["sources"], used_search=used_search)
@@ -204,12 +262,15 @@ def _run(question: str, history: list[dict], ask_kb, ask_web):
 
 def _tokens(answer):
     """Wrap a text generator's output in token events, passing its result through."""
-    while True:
-        try:
-            text = next(answer)
-        except StopIteration as stop:
-            return stop.value
-        yield {"type": "token", "text": text}
+    try:
+        while True:
+            try:
+                text = next(answer)
+            except StopIteration as stop:
+                return stop.value
+            yield {"type": "token", "text": text}
+    finally:
+        answer.close()  # the student left: stop the LLM call now, not at garbage collection
 
 
 def _web_query(question: str) -> str:
@@ -231,7 +292,8 @@ def route_and_answer(
             "kb_attempted": bool,   # False when no retrieval was needed
             "cache_hit": bool,      # True if this answer came from the semantic cache
             "not_found": bool,      # only present if neither the KB nor the web had it
-            "error": str,           # only present if something failed
+            "error": str,           # only present if something failed; "answer" then
+                                    # says what to do, and "retry_after" when (or None)
         }
     """
     def ask_kb(q):
