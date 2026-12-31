@@ -55,8 +55,13 @@ STOPWORDS = set(
 )
 # "List all labs", "give me the names of the labs": this isn't what to look for
 COMMANDS = {"list", "all", "show", "give", "tell", "name", "detail"}
-# "What did the department publish?" must find the lists of papers
-SAME_WORD = dict.fromkeys(["publish", "published", "publication", "article"], "paper")
+# "What did the department publish?" must find the lists of papers, "who teaches?" the teaching staff
+SAME_WORD = {
+    **dict.fromkeys(["publish", "published", "publication", "article"], "paper"),
+    **dict.fromkeys(["teach", "teache", "teacher"], "teaching"),
+    "infrastructure": "facilitie",  # as _tokenize() leaves "facilities"
+    "offer": "offered",
+}
 
 
 # ---- Core functions -------------------------------------------------------

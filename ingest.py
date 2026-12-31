@@ -49,10 +49,11 @@ URLS = [
     # check the nav bar for new links, and append them here in the same format.
 ]
 
-# Every page on the site has the same <title>, which tells neither search nor
-# students what a page is about.
+# Every page on the site has the same <title>, which doesn't tell the search what a page
+# is about. So these have the words that students use. Nobody gets to see them.
 PAGE_TITLES = {
-    "coursesoffered": "Courses offered",
+    "it": "Research thrust areas, vision, mission and numbers",
+    "coursesoffered": "Courses offered: degree programs, bachelor (B.Tech.), master (M.Tech.)",
     "academicschedule": "Academic schedule: class, last working and exam dates",
     "teaching": "Teaching faculty, professors and project guides: designation, specialization, areas of interest",
     "nonteaching": "Non-teaching staff",
@@ -63,7 +64,7 @@ PAGE_TITLES = {
     "phdawarded": "Ph.D.s awarded",
     "journals": "Journal papers: latest research papers published in journals by the faculty",
     "conferences": "Conference papers: latest research papers published at conferences by the faculty",
-    "projects": "Projects",
+    "projects": "Research projects",
     "announcements": "Announcements and notifications",
 }
 

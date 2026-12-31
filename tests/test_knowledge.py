@@ -159,6 +159,14 @@ def test_there_is_room_for_the_second_list_of_papers(collection):
     assert vectorstore.read_pages(journal_chunks[5:13])[0]["text"] == journals  # nothing else was found
 
 
+@pytest.mark.parametrize("question, page", [
+    ("who teaches here?", "teaching"), ("teachers", "teaching"), ("the infrastructure", "facilities")])
+def test_other_words_for_the_same_thing(collection, question, page):
+    vectorstore.sync_chunks(_chunks("https://x/teaching", "Teaching faculty with their areas of interest")
+                            + _chunks("https://x/facilities", "Labs and facilities on the second and third floor"))
+    assert [hit["source_url"] for hit in vectorstore.keyword_search(question, 5)] == [f"https://x/{page}"]
+
+
 def test_words_like_list_all_are_not_searched_for(collection):
     vectorstore.sync_chunks(
         _chunks("https://x/students", "The list of all students shows all the names and details. Give or tell nothing.")

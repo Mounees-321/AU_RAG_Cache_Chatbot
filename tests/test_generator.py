@@ -192,7 +192,7 @@ def _chunk(text, finish_reason=None):
     return types.SimpleNamespace(choices=[types.SimpleNamespace(delta=delta, finish_reason=finish_reason)])
 
 
-def _stream(monkeypatch, pieces, finish_reason="stop", interval=0):
+def _stream(monkeypatch, pieces, finish_reason="stop", interval=0, context=None):
     """Run stream_answer against a fake Groq stream; returns (yielded text, result)."""
     import generator as g
 
@@ -210,7 +210,7 @@ def _stream(monkeypatch, pieces, finish_reason="stop", interval=0):
     monkeypatch.setattr(g, "RETRY_BACKOFF_SECONDS", 0)
     monkeypatch.setattr(g, "STREAM_INTERVAL", interval)
 
-    out, run = [], g.stream_answer("q", CHUNKS)
+    out, run = [], g.stream_answer("q", context or CHUNKS)
     while True:
         try:
             out.append(next(run))
@@ -274,14 +274,24 @@ def test_chunks_of_one_page_share_a_citation_number():
     assert "[Source 2: https://x/2]" in block
 
 
-def test_the_model_is_told_which_pages_were_cut():
-    """It called the part of a list that it was given all of the papers."""
-    from generator import _build_messages
+@pytest.mark.parametrize("answer, noted", [
+    ("- Paper 1 [2]\n- Paper 2 [2]\n- Paper 9 [2]", True),
+    ("| Paper | Year |\n|---|---|\n| 1 | 2026 |\n| 9 | 2025 |", True),  # nothing cited: it can be from any page
+    ("- Lab A [1]\n- Lab B [1]\n- Lab C [1]", False),  # from a page that was read whole
+    ("The department has 887 students [2].", False),
+])
+def test_students_are_told_when_a_list_may_not_be_complete(monkeypatch, answer, noted):
+    """The model called the part of a list that it was given all of the papers."""
+    import generator as g
 
-    whole, cut = {"text": "Lab A\nLab B, and more …", "source_url": "https://labs"}, "Paper 1\n…\nPaper 9\n…"
-    text = _build_messages("q", [whole, {"text": cut, "source_url": "https://a"}, {"text": cut, "source_url": "https://b"}])
-    assert "only parts of [2], [3]" in text[1]["content"]
-    assert "only parts" not in _build_messages("q", [whole])[1]["content"]
+    chunks = [{"text": "Lab A\nLab B\nLab C, and more …", "source_url": "https://x/labs"},
+              {"text": "Paper 1\nPaper 2\n…\nPaper 9", "source_url": "https://x/papers"}]
+    monkeypatch.setattr(g, "get_groq_client", lambda: None)
+    monkeypatch.setattr(g, "_call_groq_with_retry", lambda client, messages: answer)
+    assert g.generate_answer("q", chunks)["answer"].endswith(g.LONG_PAGE_NOTE) == noted
+
+    out, result = _stream(monkeypatch, list(answer), context=chunks)
+    assert result["answer"].endswith(g.LONG_PAGE_NOTE) == noted and "".join(out) == result["answer"]
 
 
 def test_no_chunks_means_no_llm_call(monkeypatch):

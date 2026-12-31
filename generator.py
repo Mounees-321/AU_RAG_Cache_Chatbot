@@ -63,7 +63,7 @@ STREAM_INTERVAL = 0.05  # seconds: Groq is so fast that sending every token is m
 
 OLD_PAGE_NOTE = "(This page is old: all its dates are over. It doesn't say what is planned now.)\n"
 PAST_DATES_NOTE = "\n\n*These dates have already passed. The department pages may not have the current ones yet.*"
-LONG_PAGE_NOTE = "*There may be more. The linked pages have the full lists.*"
+LONG_PAGE_NOTE = "\n\n*This list may not be complete. The linked pages have more.*"
 CUT_SHORT_NOTE = "\n\n*This answer was cut short because it got too long. Ask about a narrower topic for the rest.*"
 
 # The generator emits this exact marker when it can't answer from context.
@@ -107,6 +107,7 @@ CITATION_RE = re.compile(
     r"(?:†[^\]】\n]*|:\s*(?:http|/)[^\]】\n]*)?[\]】)]",
     re.IGNORECASE,
 )
+LIST_ROW_RE = re.compile(r"^ *(?:[-*•|]|\d+[.)]) ", re.MULTILINE)  # of a list or a table
 DATE_RE = re.compile(r"\b(\d{1,2})([-./])(\d{1,2})\2(\d{4})\b")  # 30-04-2025, day first as in India
 # It also likes special hyphens and spaces, which break a copied e-mail address or date
 PLAIN_TEXT = str.maketrans({"\u2010": "-", "\u2011": "-", "\u202f": " ", "\u00a0": " "})
@@ -290,19 +291,16 @@ def _mark_past_dates(text: str) -> str:
     return (OLD_PAGE_NOTE if _all_dates_over(text) else "") + DATE_RE.sub(mark, text)
 
 
-def _past_dates_note(answer: str) -> str:
-    """The marks above are only hints, which the model can ignore. This makes sure that students are told."""
-    return PAST_DATES_NOTE if _all_dates_over(answer) else ""
-
-
-def _long_pages_note(chunks: list[dict]) -> str:
-    """The model took the part of a list that it was given for all of it, unless told right by the question."""
-    sources = _unique_sources(chunks)
-    cut = sorted({sources.index(c["source_url"]) + 1 for c in chunks if "…" in c["text"].splitlines()})
-    if not cut:
-        return ""
-    return (f" You see only parts of {', '.join(f'[{n}]' for n in cut)}. "
-            f"If your answer is a list of things from there, end it with: {LONG_PAGE_NOTE}")
+def _notes(answer: str, chunks: list[dict], sources: list[str]) -> str:
+    """
+    What students must be told. The marks in the context are only hints, which the model
+    can ignore. When told to add such a note to lists, it also added it to "887 students".
+    """
+    notes = PAST_DATES_NOTE if _all_dates_over(answer) else ""
+    cut = {chunk["source_url"] for chunk in chunks if "…" in chunk["text"].splitlines()}
+    if cut.intersection(sources) and len(LIST_ROW_RE.findall(answer)) >= 3 and CUT_SHORT_NOTE not in answer:
+        notes += LONG_PAGE_NOTE
+    return notes
 
 
 def _build_messages(question: str, chunks: list[dict]) -> list[dict]:
@@ -311,8 +309,7 @@ def _build_messages(question: str, chunks: list[dict]) -> list[dict]:
         {"role": "system", "content": SYSTEM_PROMPT},
         {"role": "user", "content": (
             f"Today is {_today():%A, %d %B %Y}.\n\nContext:\n{context}\n\n"
-            f"Question: {question}\n\nAnswer using only the context above. "
-            f"Cite its source numbers, like [1].{_long_pages_note(chunks)}"
+            f"Question: {question}\n\nAnswer using only the context above. Cite its source numbers, like [1]."
         )},
     ]
 
@@ -399,7 +396,7 @@ def generate_answer(question: str, chunks: list[dict]) -> dict:
         return _insufficient()
     cleaner = _Cleaner(chunks)
     answer = cleaner.clean(text)
-    return _result(answer + _past_dates_note(answer), cleaner.sources)
+    return _result(answer + _notes(answer, chunks, cleaner.sources), cleaner.sources)
 
 
 def stream_answer(question: str, chunks: list[dict]):
@@ -446,7 +443,7 @@ def stream_answer(question: str, chunks: list[dict]):
         return _error_result(e)
 
     rest = cleaner.clean(text[sent:])
-    rest += _past_dates_note(answer + rest)
+    rest += _notes(answer + rest, chunks, cleaner.sources)
     if rest:
         yield rest
     return _result((answer + rest).strip(), cleaner.sources)
