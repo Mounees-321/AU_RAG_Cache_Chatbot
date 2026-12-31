@@ -97,8 +97,9 @@ schedule live in that process.
 
 - **LLM quota.** Groq's free plan allows 100 requests a day for each model (December
   2026). The app uses two models, so about 200 *new* questions a day get an answer.
-  Repeated questions come from the cache and cost nothing. Once the quota is used up,
-  students are told when to try again. For a whole department, add billing at Groq.
+  Repeated questions come from the cache and cost nothing. There is a limit per minute
+  too: when 40 students ask 40 different new questions at once, about seven get an answer
+  and the others are told how long to wait. For a whole department, add billing at Groq.
 - **Web search** uses public search engines without a key, and they often refuse cloud
   servers. The chatbot then says that a web search didn't help. The reliable fix is to
   add what's missing to [`documents/`](documents/README.md).

@@ -128,6 +128,15 @@ def test_refresh_clears_cached_answers_only_when_content_changed(collection, mon
     assert cache.check("who is the hod") is None
 
 
+@pytest.mark.parametrize("line, kept", [
+    ("A. Bee, Deep nets for crops: a survey, J. Farms, 2026 Deep nets for crops: a survey (2) : pp1-9",
+     "A. Bee, Deep nets for crops: a survey, J. Farms, 2026 (2) : pp1-9"),
+    ("The labs opened in June, 2025 and are used by the students every day",) * 2,
+])
+def test_titles_printed_twice_are_kept_once(line, kept):
+    assert ingest.clean_html_to_text(f"<li>{line}</li>")[1] == kept
+
+
 def test_html_cleaning_keeps_rows_and_documents_and_drops_boilerplate():
     title, text = ingest.clean_html_to_text(
         """<html><head><title>Staff</title></head><body><nav>Menu</nav>

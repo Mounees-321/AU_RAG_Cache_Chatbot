@@ -104,6 +104,17 @@ def fetch_page(url: str) -> str:
     return response.text
 
 
+def drop_repeated_title(line: str) -> str:
+    """The journal list prints every title twice: "Title, Journal, 2026 Title (2)". Keep the first."""
+    year = re.search(r", \d{4} (?=.{20})", line)
+    if year:
+        first, second = line.find(line[year.end():year.end() + 20]), year.end()
+        if first < year.start():
+            same = len(os.path.commonprefix([line[first:], line[second:]]))
+            return " ".join((line[:second] + line[second + same:]).split())
+    return line
+
+
 def clean_html_to_text(html: str, base_url: str = "") -> tuple[str, str]:
     """
     Strip boilerplate tags and return (title, cleaned_text).
@@ -132,7 +143,7 @@ def clean_html_to_text(html: str, base_url: str = "") -> tuple[str, str]:
         row.replace_with("\n" + " | ".join(c for c in cells if c) + "\n")
 
     # One line per block of text, so boilerplate can be dropped line by line
-    lines = [" ".join(line.split()) for line in soup.get_text(separator="\n").splitlines()]
+    lines = [drop_repeated_title(" ".join(line.split())) for line in soup.get_text(separator="\n").splitlines()]
     cleaned_text = "\n".join(
         line for line in lines
         if line and not (

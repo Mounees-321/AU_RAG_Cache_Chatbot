@@ -438,8 +438,10 @@ def new_years_eve(monkeypatch):
 
 def test_past_dates_are_marked_for_the_model(new_years_eve):
     text = "Classes end 30-04-2025 | Exams 05.01.2027 | Today 31/12/2026 | Room 99-99-2020 | Regulation 2023"
-    _, user = new_years_eve._build_messages("q", [{"text": text, "source_url": "https://x"}])
-    assert text.replace("30-04-2025", "30-04-2025 (PAST)") in user["content"]
+    _, user = new_years_eve._build_messages("q", [
+        {"text": text, "source_url": "https://x"}, {"text": "Exams 28-04-2025", "source_url": "https://y"}])
+    assert "https://x]\n" + text.replace("30-04-2025", "30-04-2025 (already over)") in user["content"]
+    assert f"https://y]\n{new_years_eve.OLD_PAGE_NOTE}Exams 28-04-2025 (already over)" in user["content"]
 
 
 @pytest.mark.parametrize("answer, outdated", [
