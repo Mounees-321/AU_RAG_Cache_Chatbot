@@ -159,7 +159,7 @@ def test_router_stores_kb_answer_in_cache_on_a_miss(monkeypatch):
     monkeypatch.setattr(
         semantic_cache,
         "store",
-        lambda question, answer, sources=None: stored.update(
+        lambda question, answer, sources=None, **kwargs: stored.update(
             {"question": question, "answer": answer, "sources": sources}
         ),
     )
@@ -192,7 +192,7 @@ def test_router_stores_search_fallback_answer_in_cache_on_a_miss(monkeypatch):
     monkeypatch.setattr(
         semantic_cache,
         "store",
-        lambda question, answer, sources=None: stored.update(
+        lambda question, answer, sources=None, **kwargs: stored.update(
             {"question": question, "answer": answer, "sources": sources}
         ),
     )
@@ -299,3 +299,233 @@ def test_router_handles_vectorstore_error_without_crashing(monkeypatch):
     assert result["used_search"] is False
     assert "error" in result
     assert "went wrong" in result["answer"].lower()
+
+
+# ---- Failure handling, follow-ups and streaming ------------------------------
+
+INSUFFICIENT = {"answer": "INSUFFICIENT_CONTEXT", "sources": [], "insufficient": True}
+WEB_CHUNK = {"chunk_id": "s", "text": "t", "source_url": "https://web.example", "source_title": "W"}
+
+
+def _kb(monkeypatch, result):
+    import generator
+
+    asked = []
+    monkeypatch.setattr(generator, "answer_question", lambda q, *a: asked.append(q) or result)
+    return asked
+
+
+def test_llm_outage_is_reported_but_never_cached_or_searched(monkeypatch):
+    import router
+
+    _kb(monkeypatch, {"answer": "Sorry", "sources": [], "insufficient": False, "error": "rate limit"})
+    monkeypatch.setattr(router, "web_search", lambda q: pytest.fail("an LLM outage is not a KB gap"))
+
+    assert router.route_and_answer("What courses are offered?")["error"] == "rate limit"
+    assert router.semantic_cache.check("What courses are offered?") is None
+
+
+def test_marker_is_never_shown_when_web_results_do_not_help(monkeypatch):
+    import generator
+    import router
+
+    _kb(monkeypatch, INSUFFICIENT)
+    monkeypatch.setattr(router, "web_search", lambda q: [WEB_CHUNK])
+    monkeypatch.setattr(generator, "generate_answer", lambda q, chunks: INSUFFICIENT)
+
+    result = router.route_and_answer("What is the canteen menu?")
+    assert result["answer"] == router.NOT_FOUND_ANSWER
+    assert router.semantic_cache.check("What is the canteen menu?") is None
+
+
+def test_follow_up_is_answered_and_cached_as_a_standalone_question(monkeypatch):
+    import generator
+    import router
+
+    asked = _kb(monkeypatch, {"answer": "42", "sources": ["u"], "insufficient": False})
+    monkeypatch.setattr(generator, "condense_question", lambda q, h: "How many PG students are there?")
+
+    router.route_and_answer("what about PG?", history=[{"role": "user", "content": "How many UG students?"}])
+
+    assert asked == ["How many PG students are there?"]
+    assert router.semantic_cache.check("How many PG students are there?")["answer"] == "42"
+
+
+@pytest.mark.parametrize("question", ["துறைத் தலைவர் யார்?", "HOD யார்?", "विभाग के प्रमुख कौन हैं?"])
+def test_question_in_an_indian_language_is_searched_in_english(monkeypatch, question):
+    """The search found nothing for it, and the student was told that the pages don't have the answer."""
+    import generator
+    import router
+
+    asked = _kb(monkeypatch, {"answer": "Dr. X", "sources": ["u"], "insufficient": False})
+    monkeypatch.setattr(generator, "condense_question", lambda q, h: "Who is the HOD?")
+
+    assert router.route_and_answer(question)["answer"] == "Dr. X"
+    assert asked == ["Who is the HOD?"]
+
+
+def test_unresolved_follow_up_is_not_cached(monkeypatch):
+    import generator
+    import router
+
+    _kb(monkeypatch, {"answer": "Dr. X", "sources": ["u"], "insufficient": False})
+    monkeypatch.setattr(generator, "condense_question", lambda q, h: None)
+
+    router.route_and_answer("who is she?", history=[{"role": "user", "content": "Tell me about Dr. X"}])
+    assert router.semantic_cache.check("who is she?") is None
+
+
+@pytest.mark.parametrize("question, expected", [
+    ("what about PG students in that year?", True),
+    ("How do I contact them?", True),
+    ("why?", True),
+    ("What courses does the IT department offer?", False),
+    ("Who is the head of the it department?", False),
+    ("List the lab facilities in the department", False),
+])
+def test_is_follow_up(question, expected):
+    import router
+
+    assert router.is_follow_up(question) is expected
+
+
+def test_greeting_needs_no_retrieval(monkeypatch):
+    import router
+
+    asked = _kb(monkeypatch, None)
+    assert "Ask me anything" in router.route_and_answer("Hello!")["answer"]
+    assert asked == []
+
+
+def test_streaming_falls_back_to_web(monkeypatch):
+    import generator
+    import router
+
+    def kb(question):
+        return INSUFFICIENT
+        yield
+
+    def web(question, chunks):
+        yield "From "
+        yield "the web"
+        return {"answer": "From the web", "sources": ["https://web.example"], "insufficient": False}
+
+    monkeypatch.setattr(generator, "stream_answer_question", kb)
+    monkeypatch.setattr(generator, "stream_answer", web)
+    monkeypatch.setattr(router, "web_search", lambda q: [WEB_CHUNK])
+
+    events = list(router.stream_and_answer("Something current"))
+    assert "".join(e["text"] for e in events if e["type"] == "token") == "From the web"
+    assert events[-1]["result"]["used_search"] is True
+    assert events[-1]["result"]["sources"] == ["https://web.example"]
+
+
+# ---- Many students at once -------------------------------------------------------
+
+def _ask_together(router, questions):
+    """Ask from one thread per question; returns the results in order."""
+    from concurrent.futures import ThreadPoolExecutor
+
+    with ThreadPoolExecutor(len(questions)) as pool:
+        return list(pool.map(router.route_and_answer, questions))
+
+
+def _slow_pipeline(monkeypatch, result):
+    import time
+
+    import generator
+
+    calls = []
+
+    def answer(q, *args):
+        calls.append(q)
+        time.sleep(0.2)
+        return result
+
+    monkeypatch.setattr(generator, "answer_question", answer)
+    return calls
+
+
+def test_same_question_at_the_same_moment_costs_one_llm_call(monkeypatch):
+    import router
+
+    calls = _slow_pipeline(monkeypatch, {"answer": "Dr. X", "sources": ["https://x"], "insufficient": False})
+    results = _ask_together(router, ["Who is the HOD?"] * 20 + ["who is the hod"] * 20)
+
+    assert len(calls) == 1
+    assert {r["answer"] for r in results} == {"Dr. X"}
+    assert [r["cache_hit"] for r in results].count(False) == 1
+
+
+def test_a_shared_failure_is_not_reported_as_a_cached_answer(monkeypatch):
+    import router
+
+    calls = _slow_pipeline(monkeypatch, {
+        "answer": "Try again", "sources": [], "insufficient": False, "error": "down", "retry_after": 5})
+    results = _ask_together(router, ["Who is the HOD?"] * 10)
+
+    assert len(calls) == 1
+    assert all(r["error"] == "down" and r["retry_after"] == 5 and not r["cache_hit"] for r in results)
+
+
+def test_when_the_first_student_leaves_the_next_one_still_gets_an_answer(monkeypatch):
+    import threading
+
+    import generator
+    import router
+
+    def stream(question, *args):
+        yield "Dr. "
+        yield "X"
+        return {"answer": "Dr. X", "sources": ["https://x"], "insufficient": False}
+
+    monkeypatch.setattr(generator, "stream_answer_question", stream)
+
+    first = router.stream_and_answer("Who is the HOD?")
+    while next(first)["type"] != "token":
+        pass
+    second = []
+    thread = threading.Thread(target=lambda: second.extend(router.stream_and_answer("Who is the HOD?")))
+    thread.start()
+    first.close()
+    thread.join(5)
+
+    assert second[-1]["result"]["answer"] == "Dr. X"
+    assert router._pending == {}
+
+
+def test_hanging_search_engine_does_not_hold_the_student_up(monkeypatch):
+    import threading
+    import time
+
+    import generator
+    import router
+
+    release = threading.Event()
+
+    class HangingDDGS:
+        def __init__(self, *args, **kwargs):
+            pass
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+        def text(self, query, max_results=5):
+            release.wait(10)
+            return []
+
+    monkeypatch.setattr(router, "DDGS", HangingDDGS)
+    monkeypatch.setattr(router, "SEARCH_DEADLINE", 0.2)
+    monkeypatch.setattr(generator, "answer_question", lambda q, *args: {
+        "answer": generator.INSUFFICIENT_MARKER, "sources": [], "insufficient": True})
+
+    start = time.monotonic()
+    result = router.route_and_answer("placement statistics")
+    release.set()
+
+    assert time.monotonic() - start < 2
+    assert result["not_found"] is True
+    assert result["answer"] == router.NOT_FOUND_ANSWER

@@ -1,0 +1,14 @@
+.git
+.github
+.env
+.vscode
+venv
+.venv
+**/__pycache__
+.pytest_cache
+logs
+tests
+data/chroma_db
+data/chunks
+data/feedback.db*
+eval_results.json

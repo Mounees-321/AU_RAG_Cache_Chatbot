@@ -1,0 +1,13 @@
+# Render Blueprint: dashboard.render.com -> New -> Blueprint -> this repository
+services:
+  - type: web
+    name: ask-au-it
+    runtime: docker
+    plan: free
+    region: singapore
+    healthCheckPath: /health
+    envVars:
+      - key: GROQ_API_KEY
+        sync: false # Render asks for the value; never commit it
+      - key: ADMIN_TOKEN
+        generateValue: true

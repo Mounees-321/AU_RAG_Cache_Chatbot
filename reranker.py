@@ -26,24 +26,28 @@ Output:
 
 import argparse
 import logging
+import os
+import threading
 
-from sentence_transformers import CrossEncoder
+from dotenv import load_dotenv
 
 import vectorstore
 
-logging.basicConfig(
-    level=logging.INFO,
-    format="%(asctime)s [%(levelname)s] %(message)s",
-)
+load_dotenv()
 logger = logging.getLogger(__name__)
 
 # ---- Config -------------------------------------------------------------
 
 # Small, fast, well-regarded cross-encoder for re-ranking. Runs on CPU fine.
-CROSS_ENCODER_MODEL = "cross-encoder/ms-marco-MiniLM-L-6-v2"
+CROSS_ENCODER_MODEL = "Xenova/ms-marco-MiniLM-L-6-v2"  # ONNX export, no PyTorch
+
+# Off by default: the order of the hybrid search is used as it is. The LLM reads more than
+# the chunks that were found, and in tests it got the facts it needed for fewer questions
+# with re-ranking (338 of 363) than without (353). It is also too slow for 0.1 CPU.
+RERANK_ENABLED = os.getenv("RERANK_ENABLED", "false").strip().lower() in ("true", "1", "yes", "on")
 
 RETRIEVE_TOP_K = 20   # candidates pulled from vector search before re-ranking
-RERANK_TOP_N = 5      # final number of chunks kept after re-ranking
+RERANK_TOP_N = 8      # final number of chunks kept after re-ranking
 
 # A cross-encoder score below this suggests the KB probably doesn't have a
 # good answer — used later by router.py to decide whether to fall back to
@@ -54,15 +58,42 @@ CONFIDENCE_THRESHOLD = 0.0
 # ---- Core functions -------------------------------------------------------
 
 _model_cache = None
+_load_failed = False
+_lock = threading.Lock()
 
 
-def get_cross_encoder() -> CrossEncoder:
-    """Load the cross-encoder once and reuse it (loading is the slow part)."""
-    global _model_cache
-    if _model_cache is None:
-        logger.info(f"Loading cross-encoder model: {CROSS_ENCODER_MODEL}")
-        _model_cache = CrossEncoder(CROSS_ENCODER_MODEL)
-    return _model_cache
+class OnnxCrossEncoder:
+    def __init__(self, model_name: str):
+        from fastembed.rerank.cross_encoder import TextCrossEncoder
+
+        self._model = TextCrossEncoder(model_name)
+
+    def predict(self, pairs: list[tuple[str, str]]) -> list[float]:
+        return list(self._model.rerank_pairs(pairs))
+
+
+def get_cross_encoder():
+    """
+    Load the cross-encoder once and reuse it (loading is the slow part).
+    Returns None if disabled or unavailable: the search order is used then.
+    """
+    global _model_cache, _load_failed
+    with _lock:
+        if _model_cache is None and RERANK_ENABLED and not _load_failed:
+            logger.info(f"Loading cross-encoder model: {CROSS_ENCODER_MODEL}")
+            try:
+                _model_cache = OnnxCrossEncoder(CROSS_ENCODER_MODEL)
+            except Exception as e:
+                _load_failed = True
+                logger.warning(f"Re-ranker unavailable ({e!r}) — using hybrid search order")
+        return _model_cache
+
+
+def warm_up() -> None:
+    """Load the model ahead of the first question."""
+    model = get_cross_encoder()
+    if model is not None:
+        model.predict([("warm", "up")])
 
 
 def rerank(query: str, candidates: list[dict], top_n: int = RERANK_TOP_N) -> list[dict]:
@@ -82,9 +113,11 @@ def rerank(query: str, candidates: list[dict], top_n: int = RERANK_TOP_N) -> lis
         return []
 
     model = get_cross_encoder()
+    if model is None:
+        return candidates[:top_n]
 
     # Cross-encoder expects (query, document) pairs
-    pairs = [(query, c["text"]) for c in candidates]
+    pairs = [(query, f"{c['source_title']}\n{c['text']}" if c.get("source_title") else c["text"]) for c in candidates]
     scores = model.predict(pairs)
 
     for candidate, score in zip(candidates, scores):
@@ -96,7 +129,7 @@ def rerank(query: str, candidates: list[dict], top_n: int = RERANK_TOP_N) -> lis
 
 def retrieve_and_rerank(query: str, retrieve_k: int = RETRIEVE_TOP_K, rerank_n: int = RERANK_TOP_N) -> list[dict]:
     """
-    Full pipeline: vector search -> cross-encoder re-rank.
+    Full pipeline: vector search -> cross-encoder re-rank -> read the pages found.
     This is the function later phases (generator.py, router.py) will call.
     """
     logger.info(f"Retrieving top {retrieve_k} candidates for: {query!r}")
@@ -107,9 +140,7 @@ def retrieve_and_rerank(query: str, retrieve_k: int = RETRIEVE_TOP_K, rerank_n: 
         return []
 
     logger.info(f"Re-ranking {len(candidates)} candidates -> top {rerank_n}")
-    reranked = rerank(query, candidates, top_n=rerank_n)
-
-    return reranked
+    return vectorstore.read_pages(rerank(query, candidates, top_n=rerank_n))
 
 
 def is_confident(reranked_results: list[dict], threshold: float = CONFIDENCE_THRESHOLD) -> bool:
@@ -119,7 +150,7 @@ def is_confident(reranked_results: list[dict], threshold: float = CONFIDENCE_THR
     """
     if not reranked_results:
         return False
-    return reranked_results[0]["rerank_score"] >= threshold
+    return reranked_results[0].get("rerank_score", float("-inf")) >= threshold
 
 
 # ---- CLI -------------------------------------------------------------
@@ -135,7 +166,7 @@ def main():
 
     print(f"\nTop {len(results)} re-ranked results for: {args.query!r}\n")
     for i, r in enumerate(results, 1):
-        print(f"--- Rank {i} | rerank_score={r['rerank_score']:.4f} | vector_distance={r['distance']:.4f} ---")
+        print(f"--- Rank {i} | rerank_score={r.get('rerank_score', 'n/a')} ---")
         print(f"Source: {r['source_title']} ({r['source_url']})")
         print(f"Text: {r['text'][:200]}...")
         print()

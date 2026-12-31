@@ -44,9 +44,10 @@ class VectorStoreError(RagPipelineError):
 
 class GenerationError(RagPipelineError):
     """Raised when the Groq API call fails or returns an unusable response."""
-    def __init__(self, reason: str, retryable: bool = False):
+    def __init__(self, reason: str, retryable: bool = False, retry_after: float | None = None):
         self.reason = reason
         self.retryable = retryable
+        self.retry_after = retry_after  # seconds, if a rate limit is the cause
         super().__init__(f"Generation failed: {reason}")
 
 

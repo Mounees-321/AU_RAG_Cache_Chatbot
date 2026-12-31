@@ -9,3 +9,5 @@ logs/
 eval_results.json
 .pytest_cache/
 *.egg-info/
+.venv/
+data/feedback.db*
