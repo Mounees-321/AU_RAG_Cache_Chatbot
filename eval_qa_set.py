@@ -50,9 +50,53 @@ EVAL_SET = [
         "expected_keywords": ["hodit@annauniv.edu"],
         "should_use_search": False,
     },
-    # TODO: add 10-15 more questions here based on your actual scraped pages,
-    # covering: courses offered, academic schedule, teaching staff, facilities,
-    # student association info, etc.
+    {
+        "question": "Which labs does the department have?",
+        "expected_keywords": ["Programming Lab", "Hardware Lab", "Project Lab", "PG Lab"],
+        "should_use_search": False,
+    },
+    {
+        "question": "How many computers are in programming lab 2?",
+        "expected_keywords": ["66"],
+        "should_use_search": False,
+    },
+    {
+        "question": "What courses does the IT department offer?",
+        "expected_keywords": ["B.Tech", "M.Tech", "Data Science"],
+        "should_use_search": False,
+    },
+    {
+        "question": "who teaches blockchain",
+        "expected_keywords": ["Sumalatha", "Lydia Elizabeth"],
+        "should_use_search": False,
+    },
+    {
+        "question": "Who can guide me in computer vision?",
+        "expected_keywords": ["Radha Senthilkumar", "Hemalatha"],
+        "should_use_search": False,
+    },
+    {
+        "question": "How many PG students are there?",
+        "expected_keywords": ["19"],
+        "should_use_search": False,
+    },
+    {
+        "question": "List the projects of Dr. G. Rajesh",
+        "expected_keywords": ["Object Localization", "Smart Crib", "Acoustic Sensors"],
+        "should_use_search": False,
+    },
+    {
+        "question": "What are the latest journal papers from the department?",
+        "expected_keywords": ["2026"],  # change it when the department lists newer ones
+        "should_use_search": False,
+    },
+    {
+        "question": "தகவல் தொழில்நுட்பத் துறையின் தலைவர் யார்?",  # Who is the head of the IT department?
+        "expected_keywords": ["Radha Senthilkumar"],
+        "should_use_search": False,
+    },
+    # These are right as of December 2026. Add real questions from your students
+    # (see /admin/feedback) before quoting any number.
 
     # ---- NOT answerable from the KB — should trigger search fallback ----
     {
@@ -62,6 +106,11 @@ EVAL_SET = [
     },
     {
         "question": "What is the latest news about Anna University admissions 2026?",
+        "expected_keywords": [],
+        "should_use_search": True,
+    },
+    {
+        "question": "What is the semester fee for B.Tech IT at CEG?",
         "expected_keywords": [],
         "should_use_search": True,
     },

@@ -29,6 +29,8 @@ ABBREVIATIONS = {
     "prof": "professor",
     "asst": "assistant",
     "assoc": "associate",
+    "ar": "augmented reality",
+    "vr": "virtual reality",
 }
 _ABBREVIATION_RE = re.compile(r"\b(" + "|".join(ABBREVIATIONS) + r")\b", re.IGNORECASE)
 

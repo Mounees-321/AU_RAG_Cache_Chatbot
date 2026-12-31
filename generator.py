@@ -63,6 +63,7 @@ STREAM_INTERVAL = 0.05  # seconds: Groq is so fast that sending every token is m
 
 OLD_PAGE_NOTE = "(This page is old: all its dates are over. It doesn't say what is planned now.)\n"
 PAST_DATES_NOTE = "\n\n*These dates have already passed. The department pages may not have the current ones yet.*"
+LONG_PAGE_NOTE = "*There may be more. The linked pages have the full lists.*"
 CUT_SHORT_NOTE = "\n\n*This answer was cut short because it got too long. Ask about a narrower topic for the rest.*"
 
 # The generator emits this exact marker when it can't answer from context.
@@ -78,7 +79,8 @@ Rules:
 2. If the context does not contain enough information to answer the question, \
 respond with exactly: {INSUFFICIENT_MARKER}
    Do not guess or make up an answer.
-3. Cite the source of each claim with its number in square brackets, e.g. [1] or [2][3]. \
+3. Cite the source of each claim with its number in square brackets, e.g. [1] or [2][3], \
+also in tables. \
 Do not write out source URLs, except links to documents the student should open.
 4. Be concise and direct. The student can't see the context, so don't mention it. \
 Use Markdown: short lists for steps, a table for tabular data such as staff lists or \
@@ -98,16 +100,17 @@ English that makes sense without the conversation, by filling in what it refers 
 answer it. If it is already standalone English, return it unchanged. Output only the question."""
 
 
-# Whatever the prompt says, gpt-oss often cites in its own style: 【2】, 【2†L1-L3】
-# or [Source 2]. This matches those as well as [2] and [2, 3].
+# Whatever the prompt says, gpt-oss often cites in its own style: 【2】, 【2†L1-L3】,
+# [Source 2] or (Source 2). This matches those as well as [2] and [2, 3].
 CITATION_RE = re.compile(
-    r"[\[【]\s*(?:sources?\s*)?(\d{1,2}(?:\s*,\s*\d{1,2})*)\s*(?:†[^\]】\n]*|:\s*(?:http|/)[^\]】\n]*)?[\]】]",
+    r"(?:[\[【]\s*(?:sources?\s*)?|\(sources?\s*)(\d{1,2}(?:\s*,\s*\d{1,2})*)\s*"
+    r"(?:†[^\]】\n]*|:\s*(?:http|/)[^\]】\n]*)?[\]】)]",
     re.IGNORECASE,
 )
 DATE_RE = re.compile(r"\b(\d{1,2})([-./])(\d{1,2})\2(\d{4})\b")  # 30-04-2025, day first as in India
 # It also likes special hyphens and spaces, which break a copied e-mail address or date
 PLAIN_TEXT = str.maketrans({"\u2010": "-", "\u2011": "-", "\u202f": " ", "\u00a0": " "})
-OPEN_BRACKET_RE = re.compile(r"[\[【][^\]】\n]{0,150}$")  # may still become a citation
+OPEN_BRACKET_RE = re.compile(r"[\[【(][^\]】)\n]{0,150}$")  # may still become a citation
 
 
 # ---- Core functions -------------------------------------------------------
@@ -292,13 +295,24 @@ def _past_dates_note(answer: str) -> str:
     return PAST_DATES_NOTE if _all_dates_over(answer) else ""
 
 
+def _long_pages_note(chunks: list[dict]) -> str:
+    """The model took the part of a list that it was given for all of it, unless told right by the question."""
+    sources = _unique_sources(chunks)
+    cut = sorted({sources.index(c["source_url"]) + 1 for c in chunks if "…" in c["text"].splitlines()})
+    if not cut:
+        return ""
+    return (f" You see only parts of {', '.join(f'[{n}]' for n in cut)}. "
+            f"If your answer is a list of things from there, end it with: {LONG_PAGE_NOTE}")
+
+
 def _build_messages(question: str, chunks: list[dict]) -> list[dict]:
     context = build_context_block(chunks)
     return [
         {"role": "system", "content": SYSTEM_PROMPT},
         {"role": "user", "content": (
             f"Today is {_today():%A, %d %B %Y}.\n\nContext:\n{context}\n\n"
-            f"Question: {question}\n\nAnswer using only the context above. Cite its source numbers, like [1]."
+            f"Question: {question}\n\nAnswer using only the context above. "
+            f"Cite its source numbers, like [1].{_long_pages_note(chunks)}"
         )},
     ]
 

@@ -41,7 +41,7 @@ OUTPUT_FILE = os.path.join(OUTPUT_DIR, "chunks.json")
 
 CHUNK_SIZE = 500       # target characters per chunk (roughly ~120-150 tokens)
 CHUNK_OVERLAP = 75     # ~15% overlap, keeps context continuous across chunks
-MIN_CHUNK_CHARS = 40   # drop tiny leftover fragments (e.g. stray nav text)
+MIN_CHUNK_CHARS = 40   # smaller pieces are mostly headings: they stay with the text that follows
 
 
 # ---- Core functions -------------------------------------------------------
@@ -70,6 +70,22 @@ def make_splitter() -> RecursiveCharacterTextSplitter:
     )
 
 
+def merge_small_pieces(pieces: list[str]) -> list[str]:
+    """
+    A heading before a long paragraph becomes a piece of its own. Dropping those lost
+    the names of two labs. A page with nothing else is dropped, though.
+    """
+    merged, small = [], ""
+    for piece in pieces:
+        piece = f"{small}\n{piece}".strip()
+        small = piece if len(piece) < MIN_CHUNK_CHARS else ""
+        if not small:
+            merged.append(piece)
+    if small and merged:
+        merged[-1] += "\n" + small
+    return merged
+
+
 def chunk_page(page: dict, splitter: RecursiveCharacterTextSplitter) -> list[dict]:
     """
     Split one page's text into chunk records, each carrying metadata back
@@ -80,14 +96,8 @@ def chunk_page(page: dict, splitter: RecursiveCharacterTextSplitter) -> list[dic
         logger.warning(f"Empty text for {page.get('url')} — skipping")
         return []
 
-    raw_chunks = splitter.split_text(text)
-
     chunk_records = []
-    for i, chunk_text in enumerate(raw_chunks):
-        chunk_text = chunk_text.strip()
-        if len(chunk_text) < MIN_CHUNK_CHARS:
-            continue  # skip fragments too small to be useful
-
+    for i, chunk_text in enumerate(merge_small_pieces(splitter.split_text(text))):
         # The content hash makes an edited chunk a *new* id, which is how
         # vectorstore.sync_chunks() knows what to re-embed and what to delete.
         digest = hashlib.sha256(f"{page.get('title')}\n{chunk_text}".encode("utf-8")).hexdigest()[:12]

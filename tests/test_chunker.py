@@ -48,19 +48,17 @@ def test_chunk_page_handles_empty_text(splitter):
     assert chunks == []
 
 
-def test_chunk_page_drops_tiny_fragments(splitter):
-    """
-    Chunks smaller than MIN_CHUNK_CHARS should be filtered out — these are
-    usually leftover fragments (e.g. a stray word after splitting), not
-    useful retrieval units.
-    """
-    text = "Hi. " + ("Real content about IT courses and programs. " * 20)
-    page = {"url": "https://example.com/it", "title": "IT Dept", "text": text}
+def test_headings_stay_with_the_text_that_follows(splitter):
+    """The names of two labs were dropped, because they were too small for a chunk."""
+    about = "This lab has computers and a server for the students of all years. " * 10
+    page = {"url": "https://example.com/it", "title": "Labs", "text": f"PG Lab\n{about}\nHardware Lab\n{about}\nThe end"}
 
-    chunks = chunk_page(page, splitter)
+    texts = [chunk["text"] for chunk in chunk_page(page, splitter)]
 
-    for chunk in chunks:
-        assert len(chunk["text"]) >= MIN_CHUNK_CHARS
+    assert [text.split("\n")[0] for text in texts if "Lab\n" in text] == ["PG Lab", "Hardware Lab"]
+    assert texts[-1].endswith("\nThe end")
+    assert all(len(text) >= MIN_CHUNK_CHARS for text in texts)
+    assert chunk_page({**page, "text": "Hi"}, splitter) == []
 
 
 def test_chunk_ids_are_unique_within_a_page(splitter):

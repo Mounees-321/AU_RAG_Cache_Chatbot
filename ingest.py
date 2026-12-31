@@ -54,15 +54,15 @@ URLS = [
 PAGE_TITLES = {
     "coursesoffered": "Courses offered",
     "academicschedule": "Academic schedule: class, last working and exam dates",
-    "teaching": "Teaching faculty and professors: designation, specialization, areas of interest",
+    "teaching": "Teaching faculty, professors and project guides: designation, specialization, areas of interest",
     "nonteaching": "Non-teaching staff",
     "deptfacilities": "Labs and facilities",
     "studentsassociation": "Students' association",
     "pgstudents": "Postgraduate (PG) students",
     "ugstudents": "Undergraduate (UG) students",
     "phdawarded": "Ph.D.s awarded",
-    "journals": "Journal publications",
-    "conferences": "Conference publications",
+    "journals": "Journal papers: latest research papers published in journals by the faculty",
+    "conferences": "Conference papers: latest research papers published at conferences by the faculty",
     "projects": "Projects",
     "announcements": "Announcements and notifications",
 }
@@ -89,6 +89,8 @@ BOILERPLATE_SNIPPETS = [
 MAX_BOILERPLATE_LINE = 200  # never drop a long content line over a snippet match
 
 REGISTER_NUMBER_RE = re.compile(r"\d{9,12}")
+# Inside a line, stricter: a phone number never starts with 20, and a file name isn't a student
+STUDENT_LINE_RE = re.compile(r"(?<![\d/])20\d{8}(?![\d.])")
 
 DOCUMENT_EXTENSIONS = (".pdf", ".doc", ".docx", ".xls", ".xlsx")
 MIN_PAGE_CHARS = 50
@@ -142,6 +144,11 @@ def clean_html_to_text(html: str, base_url: str = "") -> tuple[str, str]:
         cells = [" ".join(c.get_text(" ", strip=True).split()) for c in row.find_all(["td", "th"])]
         row.replace_with("\n" + " | ".join(c for c in cells if c) + "\n")
 
+    # And for list items, such as the authors, title, conference and year of a paper
+    for item in soup.find_all("li"):
+        if not item.find("li"):
+            item.replace_with("\n" + " ".join(item.get_text(" ").split()).rstrip(" .") + "\n")
+
     # The home page has each number above its label. In a row of those, the LLM
     # took the 39 of "19, PG Students, 39, Scholars" for the PG students
     for card in soup.select(".card_userdetails"):
@@ -166,10 +173,15 @@ def summarize_roster(text: str) -> str:
     The site publishes them, but a chatbot shouldn't make classmates' register
     numbers searchable or send them to a third-party LLM.
     """
-    lines = text.splitlines()
+    # The site has name, number and programme on lines of their own. In a table or a list
+    # they would be one line.
+    lines = [
+        line for line in text.splitlines()
+        if REGISTER_NUMBER_RE.fullmatch(line) or not STUDENT_LINE_RE.search(line)
+    ]
     numbers = [i for i, line in enumerate(lines) if REGISTER_NUMBER_RE.fullmatch(line)]
     if not numbers:
-        return text
+        return "\n".join(lines)
 
     programmes = Counter(lines[i + 1] for i in numbers if i + 1 < len(lines))
     dropped = {j for i in numbers for j in (i - 1, i, i + 1)}

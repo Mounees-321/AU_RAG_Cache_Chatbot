@@ -18,6 +18,7 @@ Output:
 """
 
 import argparse
+import itertools
 import json
 import logging
 import math
@@ -44,18 +45,24 @@ COLLECTION_NAME = "au_it_department_v2"  # v2: ONNX embeddings, content-hashed i
 DEFAULT_TOP_K = 20  # how many candidates to pull before re-ranking (Phase 3)
 BATCH_SIZE = 4  # chunks saved, and so searchable, at a time
 RRF_K = 60  # standard reciprocal-rank-fusion constant
-CONTEXT_CHARS = 8000  # about 2,200 tokens. Every department page but the journal list fits
+CONTEXT_CHARS = 8000  # about 2,200 tokens, what the model gets to read for one question
+ROOM_FOR_OTHERS = 1350  # of these, kept for the other pages found: there are two lists of papers
+SMALL_PAGE_CHARS = 2500  # such a page is read whole wherever it was found. The list of teachers has 1,500
 
 STOPWORDS = set(
     "a an and are at by can do does for from have how i in is it many me much my of on or "
     "that the there this to was what when where which who will with you your".split()
 )
+# "List all labs", "give me the names of the labs": this isn't what to look for
+COMMANDS = {"list", "all", "show", "give", "tell", "name", "detail"}
+# "What did the department publish?" must find the lists of papers
+SAME_WORD = dict.fromkeys(["publish", "published", "publication", "article"], "paper")
 
 
 # ---- Core functions -------------------------------------------------------
 
 _collection = None
-_keyword_index = None  # (chunks, per-chunk term counts, document frequency, average length, page texts)
+_keyword_index = None  # (chunks, term counts of each, on how many pages a term is, average length, pages)
 _lock = threading.RLock()
 
 
@@ -146,7 +153,8 @@ def build_vectorstore():
 def _tokenize(text: str) -> list[str]:
     words = [t for t in re.findall(r"[a-z0-9]+", text.lower()) if t not in STOPWORDS]
     # "professors" must find "Professor"
-    return [w[:-1] if len(w) > 3 and w.endswith("s") and not w.endswith("ss") else w for w in words]
+    words = [w[:-1] if len(w) > 3 and w.endswith("s") and not w.endswith("ss") else w for w in words]
+    return [SAME_WORD.get(w, w) for w in words]
 
 
 def _join(chunks: list[str]) -> str:
@@ -170,22 +178,26 @@ def _get_keyword_index():
                 for chunk_id, text, meta in zip(data["ids"], data["documents"], data["metadatas"])
             ]
             pages = {}
-            for meta, text in sorted(
-                zip(data["metadatas"], data["documents"]), key=lambda pair: pair[0].get("chunk_index", 0)
+            for chunk_id, text, meta in sorted(
+                zip(data["ids"], data["documents"], data["metadatas"]), key=lambda row: row[2].get("chunk_index", 0)
             ):
-                pages.setdefault(meta.get("source_url"), []).append(text)
+                pages.setdefault(meta.get("source_url"), []).append((chunk_id, text))
             terms = [Counter(_tokenize(_searchable(c))) for c in chunks]
-            frequency = Counter(term for counts in terms for term in counts)
+            # Pages, not chunks: a title is in every chunk of its page, so "papers" would
+            # look like a common word that says little about which page to read
+            page_terms = {}
+            for chunk, counts in zip(chunks, terms):
+                page_terms.setdefault(chunk["source_url"], set()).update(counts)
+            frequency = Counter(term for found in page_terms.values() for term in found)
             average = sum(sum(t.values()) for t in terms) / max(len(terms), 1)
-            _keyword_index = (
-                chunks, terms, frequency, average or 1.0, {url: _join(texts) for url, texts in pages.items()})
+            _keyword_index = (chunks, terms, frequency, average or 1.0, pages)
         return _keyword_index
 
 
 def keyword_search(question: str, top_k: int) -> list[dict]:
     """BM25 search: finds exact course codes and names that embeddings blur."""
-    chunks, terms, frequency, average, _ = _get_keyword_index()
-    query_terms = set(_tokenize(question))
+    chunks, terms, frequency, average, pages = _get_keyword_index()
+    query_terms = set(_tokenize(question)) - COMMANDS
     scored = []
     for chunk, counts in zip(chunks, terms):
         length = sum(counts.values())
@@ -193,7 +205,7 @@ def keyword_search(question: str, top_k: int) -> list[dict]:
         for term in query_terms:
             tf = counts.get(term, 0)
             if tf:
-                idf = math.log(1 + (len(chunks) - frequency[term] + 0.5) / (frequency[term] + 0.5))
+                idf = math.log(1 + (len(pages) - frequency[term] + 0.5) / (frequency[term] + 0.5))
                 score += idf * tf * 2.5 / (tf + 1.5 * (0.25 + 0.75 * length / average))
         if score > 0:
             scored.append((score, chunk))
@@ -242,26 +254,69 @@ def query(question: str, top_k: int = DEFAULT_TOP_K) -> list[dict]:
         raise VectorStoreError("query", str(e)) from e
 
 
-def read_best_page(hits: list[dict]) -> list[dict]:
+def _page_text(parts: list[tuple[str, str]], chosen: set[str]) -> str:
+    """The chosen chunks of a page in reading order, with … where something is left out."""
+    return "\n".join(
+        _join([text for _, text in run]) if is_chosen else "…"
+        for is_chosen, run in itertools.groupby(parts, key=lambda part: part[0] in chosen)
+    )
+
+
+def read_pages(hits: list[dict]) -> list[dict]:
     """
     Small chunks are good for finding the right page, but not for answering from it:
     "It also includes a Cisco switch" doesn't say which lab that is, and the labs are
-    spread over many chunks. So give the model the whole page of the best hit, unless
-    it's too long, and then the hits on other pages that still fit.
+    spread over many chunks. So the model reads more of the pages than the hits, as long
+    as there is room, in this order:
+
+    1. The page with half of the hits or more: a list of labs, projects or research areas
+    2. The other pages: all of small ones, else the top, with the heading and the newest papers
+    3. The hits on them
+    4. The rest of the first page, or of the best hit's page if no page has half of the hits
+
+    Returns one entry per page.
     """
     if not hits:
         return []
-    best = hits[0]
-    page = _get_keyword_index()[4].get(best["source_url"], "")
-    if not 0 < len(page) <= CONTEXT_CHARS:
-        return hits
-
-    result, room = [{**best, "text": page}], CONTEXT_CHARS - len(page)
+    stored = _get_keyword_index()[4]
+    best_hits, pages = {}, {}
     for hit in hits:
-        if hit["source_url"] != best["source_url"] and len(hit["text"]) <= room:
-            result.append(hit)
-            room -= len(hit["text"])
-    return result
+        url, part = hit["source_url"], (hit["chunk_id"], hit["text"])
+        best_hits.setdefault(url, hit)
+        pages.setdefault(url, list(stored.get(url, [])))
+        if part not in pages[url]:  # the site is being read again right now
+            pages[url].append(part)
+
+    chosen, room = set(), CONTEXT_CHARS
+
+    def read(parts: list[tuple[str, str]], keep: int = 0):
+        """Add these chunks in order until one doesn't fit, with `keep` characters to spare."""
+        nonlocal room
+        for chunk_id, text in parts:
+            if chunk_id not in chosen:
+                if len(text) > room - keep:
+                    break
+                chosen.add(chunk_id)
+                room -= len(text)
+
+    main, count = Counter(hit["source_url"] for hit in hits).most_common(1)[0]
+    if count * 2 >= len(hits):
+        read([(hit["chunk_id"], hit["text"]) for hit in hits if hit["source_url"] == main])
+        read(pages[main], keep=ROOM_FOR_OTHERS if count < len(hits) else 0)
+    else:
+        main = hits[0]["source_url"]
+    for url, parts in pages.items():
+        if url != main:
+            small = sum(len(text) for _, text in parts) <= SMALL_PAGE_CHARS
+            read(parts if small else parts[:2])
+    for hit in hits:
+        read([(hit["chunk_id"], hit["text"])])
+    read(pages[main])
+
+    return [
+        {**best_hits[url], "text": _page_text(parts, chosen)}
+        for url, parts in pages.items() if any(chunk_id in chosen for chunk_id, _ in parts)
+    ]
 
 
 # ---- CLI -------------------------------------------------------------

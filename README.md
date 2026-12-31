@@ -38,9 +38,10 @@ question ─► follow-up or not in English? rewrite as a standalone English que
                                              web search ─► Groq ─► answer + cache (1 h)
 ```
 
-The search looks through small pieces of text, then gives Groq the whole page of the best
-match, if it isn't too long, plus matches on other pages. Saved answers last a day at most
-and are dropped at midnight, or as soon as the pages change.
+The search looks through small pieces of text and takes the best eight. Groq then gets
+more of the pages they are on: all of the page that matches most, all of short pages, and
+the top of the others, up to 8,000 characters.
+Saved answers last a day at most and are dropped at midnight, or as soon as the pages change.
 
 ## Run locally
 
@@ -96,8 +97,9 @@ schedule live in that process.
 
 ### Before you share it with students
 
-- **LLM quota.** Groq's free plan allows 100 requests a day for each model (December
-  2026). The app uses two models, so about 200 *new* questions a day get an answer.
+- **LLM quota.** Groq's free plan allows 200,000 tokens a day for each model (December
+  2026). A question uses about 2,500 and the app has two models, so about 160 *new*
+  questions a day get an answer.
   Repeated questions come from the cache and cost nothing. There is a limit per minute
   too: when 40 students ask 40 different new questions at once, about seven get an answer
   and the others are told how long to wait. For a whole department, add billing at Groq.
@@ -146,8 +148,9 @@ python evaluate.py        # live pipeline against eval_qa_set.py
 ```
 
 Run the evaluation with `SEMANTIC_CACHE_ENABLED=false` so it measures the pipeline
-rather than the cache, and extend `eval_qa_set.py` with real student questions before
-quoting any accuracy figure.
+rather than the cache. On Groq's free plan it takes a few minutes, because it waits
+whenever the limit per minute is reached. Extend `eval_qa_set.py` with real student
+questions before quoting any accuracy figure.
 
 ## Files
 

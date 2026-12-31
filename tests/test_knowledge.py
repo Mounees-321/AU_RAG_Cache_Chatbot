@@ -78,10 +78,25 @@ def test_keyword_search_treats_plurals_alike(collection):
     assert vectorstore.keyword_search("which professors have projects", 5)
 
 
+def test_a_page_title_counts_although_every_chunk_repeats_it(collection):
+    """"What has the department published?" found every page but the list of papers: with the
+    title in all its chunks, "papers" looked like a word that says nothing."""
+    papers = "\n".join(f"A. Author, Something about topic {n}, Journal of Long Titles, 2024" for n in range(60))
+    chunks = chunker.chunk_page(
+        {"url": "https://x/papers", "title": "Research papers", "text": papers}, chunker.make_splitter())
+    assert len(chunks) > 8
+    for thing in ("labs", "teachers", "courses", "projects", "scholars", "servers", "halls", "clubs"):
+        chunks += _chunks(f"https://x/{thing}", f"The department has many {thing}, and they are open to all students.")
+    vectorstore.sync_chunks(chunks)
+    for question in ("What has the department published?", "publications of the department", "department articles"):
+        assert vectorstore.keyword_search(question, 1)[0]["source_url"] == "https://x/papers", question
+
+
+LETTERS = ["Alpha", "Beta", "Gamma", "Delta", "Epsilon", "Zeta", "Eta", "Theta"]
 LABS = "\n".join(
     f"Lab {name}\nThis lab is on floor {n}. It has {n}0 computers. It also includes a switch and a data server for "
     f"the students who work on their projects there. Ask the lab assistant for the timings of lab {name}."
-    for n, name in enumerate(["Alpha", "Beta", "Gamma", "Delta", "Epsilon", "Zeta", "Eta", "Theta"], 1))
+    for n, name in enumerate(LETTERS, 1))
 
 
 def test_the_model_reads_the_whole_page_of_the_best_hit(collection):
@@ -91,15 +106,84 @@ def test_the_model_reads_the_whole_page_of_the_best_hit(collection):
     lab = vectorstore.keyword_search("lab beta", 1)
     hod = vectorstore.keyword_search("head of the department", 1)
 
-    context = vectorstore.read_best_page(lab + hod)
+    context = vectorstore.read_pages(lab + hod)
     assert [(c["source_url"], c["text"]) for c in context] == [("https://x/labs", LABS), ("https://x/hod", OLD)]
-    assert vectorstore.read_best_page([]) == []
+    assert vectorstore.read_pages([]) == []
 
 
-def test_a_page_that_is_too_long_is_not_read_whole(collection):
-    vectorstore.sync_chunks(_chunks("https://x/labs", LABS * 10))
-    hits = vectorstore.keyword_search("lab beta", 8)
-    assert vectorstore.read_best_page(hits) == hits
+def test_small_pages_are_read_whole_wherever_they_are_found(collection):
+    """"Who can guide me in computer vision?" found one of the two teachers: the best hit was on another page."""
+    faculty = "\n".join(f"Dr. {name}\nProfessor\nComputer Vision and {name} Networks, taught for years" for name in LETTERS)
+    vectorstore.sync_chunks(_chunks("https://x/hod", OLD) + _chunks("https://x/teaching", faculty))
+    one = vectorstore.keyword_search("Gamma networks", 1)
+    assert len(one[0]["text"]) < len(faculty) <= vectorstore.SMALL_PAGE_CHARS
+
+    context = vectorstore.read_pages(vectorstore.keyword_search("head of the department", 1) + one)
+    assert context[1]["text"] == faculty
+
+
+PAPERS = [f"A. Author, Paper number {n} about something that is worth a look, Journal of Long Titles, {2026 - n // 50}"
+          for n in range(200)]
+
+
+def test_the_top_of_a_long_page_is_read_wherever_it_is_found(collection):
+    """The heading says what the page is about, and the newest papers come first."""
+    vectorstore.sync_chunks(_chunks("https://x/hod", OLD) + _chunks("https://x/papers", "\n".join(["Papers", *PAPERS])))
+    hits = vectorstore.keyword_search("head of the department", 1) + vectorstore.keyword_search("paper number 150", 1)
+    text = vectorstore.read_pages(hits)[1]["text"]
+    assert text.startswith("Papers\n" + PAPERS[0]) and "\n…\n" in text and PAPERS[150] in text
+    assert len(text) < 1600  # and not more than that
+
+
+def test_a_page_with_half_of_the_hits_is_read_whole(collection):
+    """Matches on other pages left no room for the whole list of research areas."""
+    areas = "\n".join(f"{name}\n" + f"The area {name} has more to it than fits into a few words. " * 11 for name in LETTERS)
+    areas_chunks, paper_chunks = _chunks("https://x/areas", areas), _chunks("https://x/papers", "\n".join(PAPERS))
+    vectorstore.sync_chunks(areas_chunks + paper_chunks)
+
+    many = vectorstore.read_pages(paper_chunks[20:23] + areas_chunks[4:9])
+    assert all(f"The area {name}" in many[1]["text"] for name in LETTERS) and "…" not in many[1]["text"]
+    few = vectorstore.read_pages(paper_chunks[20:25] + areas_chunks[6:9])[1]["text"]
+    assert few.startswith("Alpha\n") and "\n…\n" in few and areas_chunks[6]["text"] in few  # its top and best hit
+
+
+def test_there_is_room_for_the_second_list_of_papers(collection):
+    """"What did the department publish this year?" gave the new journal papers, but not the conference papers."""
+    journals, conferences = "\n".join(PAPERS[:80]), "\n".join(line.replace("Journal", "Conference") for line in PAPERS[:80])
+    journal_chunks, conference_chunks = _chunks("https://x/journals", journals), _chunks("https://x/conferences", conferences)
+    vectorstore.sync_chunks(journal_chunks + conference_chunks)
+    assert 7000 < len(journals) < vectorstore.CONTEXT_CHARS
+
+    both = vectorstore.read_pages(journal_chunks[5:12] + conference_chunks[9:10])
+    assert [c["text"].startswith(page[:500]) for c, page in zip(both, (journals, conferences))] == [True, True]
+    assert vectorstore.read_pages(journal_chunks[5:13])[0]["text"] == journals  # nothing else was found
+
+
+def test_words_like_list_all_are_not_searched_for(collection):
+    vectorstore.sync_chunks(
+        _chunks("https://x/students", "The list of all students shows all the names and details. Give or tell nothing.")
+        + _chunks("https://x/papers", "Papers of the department since the year 2000"))
+    hits = vectorstore.keyword_search("List all the papers. Show me, tell me or give me all names and details!", 5)
+    assert [hit["source_url"] for hit in hits] == ["https://x/papers"]
+
+
+def test_a_long_page_is_read_from_the_top_and_around_the_hits(collection):
+    vectorstore.sync_chunks(_chunks("https://x/papers", "\n".join(PAPERS)))
+    text = vectorstore.read_pages(vectorstore.keyword_search("paper number 150", 1))[0]["text"]
+
+    assert text.startswith(PAPERS[0] + "\n" + PAPERS[1])
+    assert PAPERS[150] in text and PAPERS[199] not in text
+    assert text.count("\n…\n") == 1 and text.endswith("\n…")  # what's in between and what follows was left out
+    assert vectorstore.CONTEXT_CHARS - 600 < len(text) <= vectorstore.CONTEXT_CHARS
+
+
+def test_hits_are_kept_while_the_site_is_read_again(collection):
+    """New chunks are searchable before the list of pages is up to date."""
+    vectorstore.sync_chunks(_chunks("https://x/hod", OLD))
+    new = {**_chunks("https://x/hod", NEW)[0], "chunk_id": "new"}
+    other = {**new, "chunk_id": "other", "source_url": "https://x/new-page"}
+    context = vectorstore.read_pages([new, other])
+    assert [NEW in c["text"] for c in context] == [True, True]
 
 
 @pytest.mark.parametrize("chunks, page", [
@@ -151,6 +235,16 @@ def test_html_cleaning_keeps_rows_and_documents_and_drops_boilerplate():
     assert "Visit Count" not in text and "Menu" not in text
 
 
+def test_a_paper_is_one_line():
+    """On separate lines, the LLM took the authors of one paper for those of the next, or left out the journal."""
+    html = """<ol class="list"><li>A. Bee,
+        Deep nets for crops,
+        <i>J. Farms</i>, 2026 : pp1-9 <a href="https://doi.org/1"><i></i></a> .</li>
+        <li>C. Dee, Networks, Chennai (2025) .</li></ol>"""
+    assert ingest.clean_html_to_text(html)[1].splitlines() == [
+        "A. Bee, Deep nets for crops, J. Farms , 2026 : pp1-9", "C. Dee, Networks, Chennai (2025)"]
+
+
 def test_a_number_stays_with_its_label():
     card = '<div class="card_userdetails"><h2>{}</h2> <p>{}</p></div>'
     html = card.format(19, "PG Students") + card.format(39, "Scholars")
@@ -179,6 +273,18 @@ def test_student_lists_become_counts():
     assert "has 3 names: 2 in I.T (F), 1 in A.I (F)" in summary
     assert "PG Students" in summary
     assert "Student One" not in summary and "9000000001" not in summary
+
+
+@pytest.mark.parametrize("html", [
+    "<table><tr><td>1</td><td>Student One</td><td>2000000001</td><td>I.T (F)</td></tr></table>",
+    "<ul><li><b>Student One</b> <span>2000000001</span> <span>I.T (F)</span></li></ul>",
+    "<p>Student One - 2000000001</p>",
+])
+def test_students_are_left_out_in_any_layout(html):
+    text = "<h1>UG Students</h1>" + html + "<p>Office: 9000000001</p><a href='/20000000019.pdf'>List of holidays</a>"
+    text = ingest.summarize_roster(ingest.clean_html_to_text(text, "https://x.edu")[1])
+    assert text.splitlines() == [
+        "UG Students", "Office: 9000000001", "List of holidays", "(https://x.edu/20000000019.pdf)"]
 
 
 def test_pages_without_a_roster_are_unchanged():

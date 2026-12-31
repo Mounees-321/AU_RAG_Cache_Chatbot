@@ -23,6 +23,7 @@ Output:
 
 import json
 import logging
+import re
 import time
 
 import router
@@ -31,6 +32,13 @@ from logging_config import setup_logging
 
 setup_logging()
 logger = logging.getLogger(__name__)
+
+MAX_WAIT = 90  # seconds, for Groq's limit per minute. A longer wait means the limit per day
+
+
+def _plain(text: str) -> str:
+    """LLMs like special spaces and hyphens, so a right answer can have "Cyber\u2011security"."""
+    return re.sub(r"[\s\u2010-\u2015-]+", " ", text).lower()
 
 
 def keyword_match(answer: str, expected_keywords: list[str]) -> tuple[bool, list[str]]:
@@ -41,9 +49,21 @@ def keyword_match(answer: str, expected_keywords: list[str]) -> tuple[bool, list
     if not expected_keywords:
         return True, []  # nothing specific to check (e.g. search-fallback questions)
 
-    answer_lower = answer.lower()
-    missing = [kw for kw in expected_keywords if kw.lower() not in answer_lower]
+    answer = _plain(answer)
+    missing = [kw for kw in expected_keywords if _plain(kw) not in answer]
     return len(missing) == 0, missing
+
+
+def ask(question: str) -> tuple[dict, float]:
+    """The answer, and the seconds it took. Groq's free plan allows only a few questions a minute, so wait for it."""
+    for attempts_left in (2, 1, 0):
+        start = time.time()
+        result = router.route_and_answer(question)
+        wait = result.get("retry_after")
+        if not attempts_left or not wait or wait > MAX_WAIT:
+            return result, time.time() - start
+        logger.info(f"Over Groq's limit per minute, waiting {wait:.0f} seconds")
+        time.sleep(wait + 1)
 
 
 def evaluate_single(item: dict) -> dict:
@@ -56,7 +76,7 @@ def evaluate_single(item: dict) -> dict:
     start = time.time()
 
     try:
-        result = router.route_and_answer(question)
+        result, elapsed = ask(question)
         if result.get("error"):  # e.g. out of Groq quota: that isn't a wrong answer
             raise RuntimeError(result["error"])
     except Exception as e:
@@ -68,8 +88,6 @@ def evaluate_single(item: dict) -> dict:
             "routing_correct": False,
             "response_time": time.time() - start,
         }
-
-    elapsed = time.time() - start
 
     matched, missing = keyword_match(result["answer"], expected_keywords)
     routing_correct = result["used_search"] == expected_search

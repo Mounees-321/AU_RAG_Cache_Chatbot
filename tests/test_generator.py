@@ -274,6 +274,16 @@ def test_chunks_of_one_page_share_a_citation_number():
     assert "[Source 2: https://x/2]" in block
 
 
+def test_the_model_is_told_which_pages_were_cut():
+    """It called the part of a list that it was given all of the papers."""
+    from generator import _build_messages
+
+    whole, cut = {"text": "Lab A\nLab B, and more …", "source_url": "https://labs"}, "Paper 1\n…\nPaper 9\n…"
+    text = _build_messages("q", [whole, {"text": cut, "source_url": "https://a"}, {"text": cut, "source_url": "https://b"}])
+    assert "only parts of [2], [3]" in text[1]["content"]
+    assert "only parts" not in _build_messages("q", [whole])[1]["content"]
+
+
 def test_no_chunks_means_no_llm_call(monkeypatch):
     import generator as g
 
@@ -412,6 +422,8 @@ def test_unreliable_model_is_asked_last(monkeypatch):
     ("A \u30101\u2020L1-L4\u3011", "A [1]", ["https://x/1"]),
     ("A [Source 1]", "A [1]", ["https://x/1"]),
     ("A [Source 1: https://x/1]", "A [1]", ["https://x/1"]),
+    ("A (Source 2) and B (Sources 2, 1)", "A [1] and B [1][2]", ["https://x/2", "https://x/1"]),
+    ("A (2) in vol (1)", "A (2) in vol (1)", ["https://x/1", "https://x/2"]),
     ("A [1, 2]", "A [1][2]", ["https://x/1", "https://x/2"]),
     # Only cited pages are listed, and they are renumbered to match
     ("B [2]. A [1]. B [2].", "B [1]. A [2]. B [1].", ["https://x/2", "https://x/1"]),
