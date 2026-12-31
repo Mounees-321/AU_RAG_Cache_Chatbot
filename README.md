@@ -40,7 +40,7 @@ question ─► follow-up or not in English? rewrite as a standalone English que
 
 The search looks through small pieces of text and takes the best eight. Groq gets these
 and more of the pages they are on: all of the page that matches most, all of short pages,
-and the top of the others, up to 8,000 characters.
+and the top of the others, up to 8,500 characters.
 Saved answers last a day at most and are dropped at midnight, or as soon as the pages change.
 
 ## Run locally

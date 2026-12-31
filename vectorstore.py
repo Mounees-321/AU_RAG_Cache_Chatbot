@@ -45,7 +45,7 @@ COLLECTION_NAME = "au_it_department_v2"  # v2: ONNX embeddings, content-hashed i
 DEFAULT_TOP_K = 20  # how many candidates to pull before re-ranking (Phase 3)
 BATCH_SIZE = 4  # chunks saved, and so searchable, at a time
 RRF_K = 60  # standard reciprocal-rank-fusion constant
-CONTEXT_CHARS = 8000  # about 2,200 tokens, what the model gets to read for one question
+CONTEXT_CHARS = 8500  # about 2,300 tokens, what the model gets to read for one question
 ROOM_FOR_OTHERS = 1350  # of these, kept for the other pages found: there are two lists of papers
 SMALL_PAGE_CHARS = 2500  # such a page is read whole wherever it was found. The list of teachers has 1,500
 

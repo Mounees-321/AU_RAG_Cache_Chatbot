@@ -43,7 +43,7 @@ CROSS_ENCODER_MODEL = "Xenova/ms-marco-MiniLM-L-6-v2"  # ONNX export, no PyTorch
 
 # Off by default: the order of the hybrid search is used as it is. The LLM reads more than
 # the chunks that were found, and in tests it got the facts it needed for fewer questions
-# with re-ranking (336 of 363) than without (350). It is also too slow for 0.1 CPU.
+# with re-ranking (338 of 363) than without (353). It is also too slow for 0.1 CPU.
 RERANK_ENABLED = os.getenv("RERANK_ENABLED", "false").strip().lower() in ("true", "1", "yes", "on")
 
 RETRIEVE_TOP_K = 20   # candidates pulled from vector search before re-ranking
